@@ -49,6 +49,18 @@ def process(event, dlq=False):
                 run(jid, dlq)
 
 
+def warm_up():
+    """모델을 미리 올린다. 첫 사진이 30초 걸리는 것을 막으며 DB는 건드리지 않아 자동 멈춤을 방해하지 않는다."""
+    import numpy as np
+
+    from app.analysis.ocr import get_engine
+
+    get_engine().read(np.full((320, 640, 3), 255, np.uint8))
+
+
 def handler(event, context=None):
+    if event.get("warmup"):
+        warm_up()
+        return {"warm": True}
     process(event)
     return {"batchItemFailures": []}

@@ -207,6 +207,21 @@ if analyzer:
             EventSourceArn=arn(source),
             ScalingConfig={"MaximumConcurrency": limit},
         )
+    add(
+        "Warmup",
+        "Events::Rule",
+        Name="bizdrive-analyzer-warmup",
+        ScheduleExpression="rate(5 minutes)",
+        Targets=[{"Id": "analyzer", "Arn": arn("Analyzer"), "Input": json.dumps({"warmup": True})}],
+    )
+    add(
+        "WarmupInvoke",
+        "Lambda::Permission",
+        FunctionName=worker,
+        Action="lambda:InvokeFunction",
+        Principal="events.amazonaws.com",
+        SourceArn=arn("Warmup"),
+    )
 
 http = add("Http", "ApiGatewayV2::Api", Name="bizdrive-http", ProtocolType="HTTP")
 add(
@@ -227,7 +242,7 @@ add(
     ApiId=http,
     StageName="$default",
     AutoDeploy=True,
-    DefaultRouteSettings={"ThrottlingBurstLimit": 20, "ThrottlingRateLimit": 10},
+    DefaultRouteSettings={"ThrottlingBurstLimit": 100, "ThrottlingRateLimit": 50},
 )
 add(
     "Invoke",

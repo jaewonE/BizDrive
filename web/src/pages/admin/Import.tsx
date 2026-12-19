@@ -43,9 +43,10 @@ export default function Import() {
   const planMap = useMemo(() => plans(rows, vehicleList, open, defaultEmployee), [rows, vehicleList, open, defaultEmployee])
   const patch = (key: string, changes: Partial<ImportRow>) => setRows((all) => all.map((r) => (r.key === key ? { ...r, ...changes } : r)))
 
-  function add(files: FileList | File[]) {
+  function add(list: FileList | File[]) {
+    const files = [...list]
     setRows((all) => {
-      const added = [...files].filter((f) => !all.some((r) => same(r.file, f))).map((file): ImportRow => ({
+      const added = files.filter((f) => !all.some((r) => same(r.file, f))).map((file): ImportRow => ({
         key: crypto.randomUUID(), file, previewUrl: URL.createObjectURL(file), ...parseName(file.name), photoId: crypto.randomUUID(), tripId: crypto.randomUUID(), phase: 'idle',
       }))
       return [...all, ...added].sort(sortRows)

@@ -5,7 +5,7 @@ import { Empty, ErrorNote, Loading, Panel, Table, type Column } from '../../ui'
 import { ACTOR, ENGINE, FIELD, OUTCOME, PHASE } from './labels'
 import type { TripDetail } from './queries'
 
-type Row = Schemas['Attempt'] & { phase: Schemas['Phase']; current: boolean }
+type Row = Schemas['Attempt'] & { photoId: string; phase: Schemas['Phase']; current: boolean }
 
 export function AttemptsPanel({ trip, refetchMs }: { trip: TripDetail; refetchMs: number | false }) {
   const results = useQueries({
@@ -18,7 +18,7 @@ export function AttemptsPanel({ trip, refetchMs }: { trip: TripDetail; refetchMs
   const failed = results.find((r) => r.isError)
   const loading = results.some((r) => r.isPending)
   const rows: Row[] = results
-    .flatMap((r, i) => (r.data ?? []).map((a) => ({ ...a, phase: trip.photos[i].phase, current: trip.photos[i].is_current })))
+    .flatMap((r, i) => (r.data ?? []).map((a) => ({ ...a, photoId: trip.photos[i].id, phase: trip.photos[i].phase, current: trip.photos[i].is_current })))
     .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id - b.id)
   const columns: Column<Row>[] = [
     { key: 'at', header: '시각', render: (a) => <span className="whitespace-nowrap">{formatDateTime(a.created_at)}</span> },
@@ -33,7 +33,7 @@ export function AttemptsPanel({ trip, refetchMs }: { trip: TripDetail; refetchMs
   ]
   return (
     <Panel title="판독 로그">
-      {failed ? <ErrorNote error={failed.error} onRetry={() => failed.refetch()} /> : loading ? <Loading /> : <Table columns={columns} rows={rows} rowKey={(a) => String(a.id)} empty="판독 기록이 없습니다" />}
+      {failed ? <ErrorNote error={failed.error} onRetry={() => failed.refetch()} /> : loading ? <Loading /> : <Table columns={columns} rows={rows} rowKey={(a) => `${a.photoId}-${a.id}`} empty="판독 기록이 없습니다" />}
     </Panel>
   )
 }

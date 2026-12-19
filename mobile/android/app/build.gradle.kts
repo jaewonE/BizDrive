@@ -15,7 +15,6 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.jaewone.bizdrive"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
@@ -29,10 +28,14 @@ android {
         versionName = flutter.versionName
     }
 
+    lint {
+        // AGP 9.3의 lint가 JDK 21 API(List.removeLast)를 불러 JDK 17에서 죽는다
+        checkReleaseBuilds = false
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
+            // 스토어에 올리지 않고 APK로만 나눠 주므로 디버그 키로 서명한다
             signingConfig = signingConfigs.getByName("debug")
         }
     }
