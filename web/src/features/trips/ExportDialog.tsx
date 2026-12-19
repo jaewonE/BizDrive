@@ -64,7 +64,7 @@ export function ExportDialog({ kind, initial, onClose, onDone }: Props) {
             </Field>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <Field label="시작일" error={touched && !from ? '기간을 정하세요' : undefined}>{(id) => <Input id={id} type="date" value={from} max={to || undefined} aria-invalid={touched && !from} onChange={(e) => setFrom(e.target.value)} />}</Field>
-              <Field label="종료일" error={touched && (!to || (from && from > to)) ? '종료일이 시작일보다 빠릅니다' : undefined}>{(id) => <Input id={id} type="date" value={to} min={from || undefined} aria-invalid={touched && !to} onChange={(e) => setTo(e.target.value)} />}</Field>
+              <Field label="종료일" error={!touched ? undefined : !to ? '기간을 정하세요' : from > to ? '종료일이 시작일보다 빠릅니다' : undefined}>{(id) => <Input id={id} type="date" value={to} min={from || undefined} aria-invalid={touched && !to} onChange={(e) => setTo(e.target.value)} />}</Field>
             </div>
           </>
         ) : (
