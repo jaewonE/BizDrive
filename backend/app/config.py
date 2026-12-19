@@ -30,10 +30,8 @@ class Settings(BaseSettings):
     vlm_model: str = "gpt-6.1-terra"
     vlm_enabled: bool = True
 
-    org_api_url: str = ""
-    project_api_url: str = ""
-    fleet_api_url: str = ""
-    external_api_key: str = ""
+    erp_api_url: str = ""  # 비우면 임시 REST 서버(app/external_mock)를 쓴다
+    erp_api_key: str = ""
 
 
 @lru_cache

@@ -18,7 +18,7 @@ export const FIELD: Record<string, string> = {
   departure_odo_km: '출발 ODO', arrival_odo_km: '도착 ODO', started_at: '출발 일시', ended_at: '도착 일시', origin: '출발지', destination: '목적지',
   waypoints: '경유지', project_id: '프로젝트', document_no: '업무 문서번호', review_status: '확인 상태', status: '상태', fuel_cost: '유류비', toll: '통행료',
   parking: '주차비', per_diem: '일비', holiday_work: '휴일근무', etc_amount: '기타 금액', note: '비고', client_name: '거래처', work_type: '근무 구분',
-  account_title: '계정과목', vehicle_id: '차량', liters: '주유량', amount: '금액', card_type: '카드', version: '버전',
+  account_title: '계정과목', account: '비용 계정', sub_account: '세부계정', vehicle_id: '차량', liters: '주유량', amount: '금액', card_type: '카드', version: '버전',
 }
 
 const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })

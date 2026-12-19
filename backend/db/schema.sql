@@ -128,6 +128,8 @@ CREATE TABLE expense (                                 -- 개인차량 정산 �
   trip_id        uuid PRIMARY KEY REFERENCES trip(id),
   account_title  text NOT NULL DEFAULT '여비교통비'
                  CHECK (account_title IN ('복리후생비','여비교통비','통신비','소모품비','지급수수료','교육훈련비','기타')),
+  erp_account     text,                                -- ERP 비용 계정. account_title은 여기서 정해진다
+  erp_sub_account text,
   work_type      text CHECK (work_type IN ('외근','국내출장','해외출장','본사')),
   client_name    text,
   fuel_cost      integer CHECK (fuel_cost >= 0),       -- 사용자 입력값. 계산하지 않는다

@@ -27,6 +27,13 @@ class FakeBackend {
   int expiredPuts = 0;
   Map<String, dynamic>? rejectStart;
   Map<String, dynamic>? listError;
+  Map<String, dynamic>? expenseCategoriesError;
+  List<Map<String, dynamic>> projects = [{'id': 'p-1', 'code': 'P-001', 'name': '시험 프로젝트', 'completed': false}];
+  List<Map<String, dynamic>> expenseCategories = [
+    {'account': '여비교통비', 'sub_accounts': ['시내교통비', '출장비']},
+    {'account': '소모품비', 'sub_accounts': <String>[]},
+  ];
+  final projectQueries = <String?>[];
   Map<String, dynamic>? vehicle;
   List<dynamic> reservations = [];
   List<dynamic> tripList = [];
@@ -108,7 +115,18 @@ class FakeBackend {
     if (r.method == 'GET' && path == '/v1/vehicles') return _json(200, [vehicle ?? vehicleJson, personalVehicleJson]);
     if (r.method == 'GET' && path == '/v1/reservations') return _json(200, reservations);
     if (r.method == 'GET' && path == '/v1/projects') {
-      return _json(200, [{'id': 'p-1', 'code': 'P-001', 'name': '시험 프로젝트'}]);
+      final q = r.url.queryParameters['q'];
+      projectQueries.add(q);
+      if (q == null || q.length < 2) return _json(200, projects);
+      final lower = q.toLowerCase();
+      return _json(200, [
+        for (final p in projects)
+          if ((p['code'] as String).toLowerCase().contains(lower) || (p['name'] as String).toLowerCase().contains(lower)) p,
+      ]);
+    }
+    if (r.method == 'GET' && path == '/v1/expense-categories') {
+      if (expenseCategoriesError != null) return _json(500, expenseCategoriesError!);
+      return _json(200, expenseCategories);
     }
     if (r.method == 'GET' && path == '/v1/trips') {
       if (listError != null) return _json(400, listError!);

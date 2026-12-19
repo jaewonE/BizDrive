@@ -229,4 +229,44 @@ void main() {
     await expectLater(outbox().enqueueStart(vehicle: vehicle(), sourcePath: big.path), throwsA(isA<PhotoRejected>()));
     expect(data().items, isEmpty);
   });
+
+  test('오프라인에서 저장한 비용 계정과 세부계정을 재시작 후 함께 보낸다', () async {
+    backend.seedTrip('t-exp', vehicle: personalVehicleJson, status: 'COMPLETED', version: 2);
+    backend.offline = true;
+    await outbox().enqueueExpense(
+      't-exp',
+      {'account': '여비교통비', 'sub_account': '출장비', 'fuel_cost': 15000},
+      serverVersion: 2,
+    );
+    await outbox().enqueueExpense(
+      't-exp',
+      {'account': '소모품비', 'sub_account': null, 'toll': 3200},
+      serverVersion: 2,
+    );
+    await outbox().drain();
+    expect(backend.calls, isEmpty);
+
+    // 앱을 다시 열어 대기열에서 복원
+    await outbox().drain();
+    container.dispose();
+    container = await open();
+    expect(data().pendingExpense('t-exp'), {
+      'account': '소모품비',
+      'sub_account': null,
+      'fuel_cost': 15000,
+      'toll': 3200,
+    });
+
+    backend.offline = false;
+    await outbox().drain();
+    expect(backend.trips['t-exp']!['expense'], {
+      'account': '소모품비',
+      'sub_account': null,
+      'fuel_cost': 15000,
+      'toll': 3200,
+    });
+    expect(data().items, isEmpty);
+    expect(tripFieldLabels['account'], '비용 계정');
+    expect(tripFieldLabels['sub_account'], '세부계정');
+  });
 }

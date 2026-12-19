@@ -5,11 +5,11 @@ from app.api.deps import issue_token
 from app.config import get_settings
 from app.db import transaction
 from app.main import app
-from app.sync import sync_people_and_projects
+from app.sync import sync_employees
 
 
 def test_session_and_error_shape():
-    sync_people_and_projects(RestMasterData(get_settings()))
+    sync_employees(RestMasterData(get_settings()))
     with transaction() as conn:
         emp = conn.execute("SELECT id FROM employee WHERE active LIMIT 1").fetchone()["id"]
     client = TestClient(app)

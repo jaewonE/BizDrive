@@ -1,9 +1,11 @@
 """CloudFormation JSON 생성. worker가 준비되기 전에는 큐에 이벤트를 보관한다."""
 
 import json
+import os
 import sys
 
 host, cluster, api, analyzer, pages = sys.argv[1:]
+erp_api_url = os.environ["ERP_API_URL"]
 resources = {}
 origins = [pages, "http://localhost:5173", "http://localhost:4173"]
 
@@ -105,11 +107,14 @@ resources["Bucket"].update(
 )
 
 
-def function(label, image, memory, timeout, secret, extra):
+def function(label, image, memory, timeout, secrets, extra, env_extra=None):
     name = "bizdrive-" + label.lower()
     group = label + "Log"
     add(group, "Logs::LogGroup", LogGroupName="/aws/lambda/" + name, RetentionInDays=7)
     role = label + "Role"
+    secret_arns = [
+        sub("arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bizdrive-" + s) for s in secrets
+    ]
     add(
         role,
         "IAM::Role",
@@ -130,10 +135,7 @@ def function(label, image, memory, timeout, secret, extra):
                             + "/bizdrive_app"
                         ),
                     ),
-                    allow(
-                        "ssm:GetParameter",
-                        sub("arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bizdrive-" + secret),
-                    ),
+                    allow("ssm:GetParameter", secret_arns if len(secret_arns) > 1 else secret_arns[0]),
                     allow(
                         "s3:GetObject",
                         [
@@ -146,6 +148,18 @@ def function(label, image, memory, timeout, secret, extra):
             }
         ],
     )
+    variables = {
+        "DB_AUTH": "iam",
+        "DB_HOST": host,
+        "DB_USER": "bizdrive_app",
+        "DB_NAME": "bizdrive",
+        "DB_CA_BUNDLE": "/etc/ssl/certs/ca-certificates.crt",
+        "ADAPTERS": "aws",
+        "BUCKET": bucket,
+        "QUEUE_URL": queue,
+        "CORS_ORIGINS": ",".join(origins),
+        **(env_extra or {}),
+    }
     return add(
         label,
         "Lambda::Function",
@@ -156,19 +170,7 @@ def function(label, image, memory, timeout, secret, extra):
         Role=arn(role),
         MemorySize=memory,
         Timeout=timeout,
-        Environment={
-            "Variables": {
-                "DB_AUTH": "iam",
-                "DB_HOST": host,
-                "DB_USER": "bizdrive_app",
-                "DB_NAME": "bizdrive",
-                "DB_CA_BUNDLE": "/etc/ssl/certs/ca-certificates.crt",
-                "ADAPTERS": "aws",
-                "BUCKET": bucket,
-                "QUEUE_URL": queue,
-                "CORS_ORIGINS": ",".join(origins),
-            }
-        },
+        Environment={"Variables": variables},
     )
 
 
@@ -177,12 +179,13 @@ api_fn = function(
     api,
     1024,
     29,
-    "jwt",
+    ["jwt", "erp"],
     [
         allow("s3:ListBucket", sub(bucket_arn)),
         allow("s3:PutObject", [sub(bucket_arn + "/" + p + "*") for p in prefixes]),
         allow("sqs:SendMessage", arn("Analyze")),
     ],
+    {"ERP_API_URL": erp_api_url},
 )
 if analyzer:
     worker = function(
@@ -190,7 +193,7 @@ if analyzer:
         analyzer,
         3008,
         60,
-        "openai",
+        ["openai"],
         [
             allow(
                 ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"],

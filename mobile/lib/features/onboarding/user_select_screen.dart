@@ -79,85 +79,125 @@ class _UserSelectScreenState extends ConsumerState<UserSelectScreen> {
 
     return Scaffold(
       appBar: AppBar(title: const Text('사용자 선택')),
-      body: PageBody(
-        onRefresh: _refresh,
-        bottom: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (_submitError != null) ...[
-              ErrorNote(_submitError!),
-              const SizedBox(height: 12),
-            ],
-            FilledButton(
-              onPressed: _selectedId == null || _submitting ? null : _submit,
-              child: Text(_submitting ? '연결 중...' : '시작하기'),
-            ),
-          ],
-        ),
-        children: [
-          _ConnectionBanner(health: health, onRetry: () => ref.invalidate(healthWakeProvider)),
-          const SizedBox(height: 16),
-          Labeled(
-            label: '이름 · 부서 검색',
-            child: TextField(
-              controller: _searchController,
-              textInputAction: TextInputAction.search,
-              decoration: InputDecoration(
-                hintText: '이름 또는 부서 입력',
-                prefixIcon: const Icon(Icons.search, color: AppColors.muted),
-                suffixIcon: _query.isEmpty
-                    ? null
-                    : IconButton(
-                        tooltip: '검색어 지우기',
-                        icon: const Icon(Icons.close, color: AppColors.muted),
-                        onPressed: () {
-                          _searchController.clear();
-                          setState(() => _query = '');
-                        },
+      body: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: contentMaxWidth),
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(pagePadding, pagePadding, pagePadding, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _ConnectionBanner(health: health, onRetry: () => ref.invalidate(healthWakeProvider)),
+                      const SizedBox(height: 16),
+                      Labeled(
+                        label: '이름 · 부서 검색',
+                        child: TextField(
+                          controller: _searchController,
+                          textInputAction: TextInputAction.search,
+                          decoration: InputDecoration(
+                            hintText: '이름 또는 부서 입력',
+                            prefixIcon: const Icon(Icons.search, color: AppColors.muted),
+                            suffixIcon: _query.isEmpty
+                                ? null
+                                : IconButton(
+                                    tooltip: '검색어 지우기',
+                                    icon: const Icon(Icons.close, color: AppColors.muted),
+                                    onPressed: () {
+                                      _searchController.clear();
+                                      setState(() => _query = '');
+                                    },
+                                  ),
+                          ),
+                          onChanged: (value) => setState(() => _query = value),
+                        ),
                       ),
-              ),
-              onChanged: (value) => setState(() => _query = value),
-            ),
-          ),
-          const SizedBox(height: sectionGap),
-          employees.when(
-            loading: () => const Padding(
-              padding: EdgeInsets.symmetric(vertical: 40),
-              child: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    CircularProgressIndicator(),
-                    SizedBox(height: 12),
-                    Text('사용자 목록을 불러오는 중', style: AppText.control),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-            ),
-            error: (err, _) => ErrorNote(err, onRetry: () => ref.invalidate(employeesProvider)),
-            data: (list) {
-              final filtered = _filter(list);
-              if (list.isEmpty) {
-                return const EmptyState('등록된 사용자가 없습니다');
-              }
-              if (filtered.isEmpty) {
-                return const EmptyState('일치하는 사용자가 없습니다');
-              }
-              return Column(
-                children: [
-                  for (final employee in filtered) ...[
-                    _EmployeeTile(
-                      employee: employee,
-                      selected: employee.id == _selectedId,
-                      onTap: _submitting ? null : () => setState(() => _selectedId = employee.id),
+                Expanded(
+                  child: RefreshIndicator(
+                    onRefresh: _refresh,
+                    child: employees.when(
+                      loading: () => ListView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        padding: const EdgeInsets.symmetric(horizontal: pagePadding, vertical: 40),
+                        children: const [
+                          Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                CircularProgressIndicator(),
+                                SizedBox(height: 12),
+                                Text('사용자 목록을 불러오는 중', style: AppText.control),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      error: (err, _) => ListView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        padding: const EdgeInsets.all(pagePadding),
+                        children: [ErrorNote(err, onRetry: () => ref.invalidate(employeesProvider))],
+                      ),
+                      data: (list) {
+                        final filtered = _filter(list);
+                        if (list.isEmpty) {
+                          return ListView(
+                            physics: const AlwaysScrollableScrollPhysics(),
+                            padding: const EdgeInsets.symmetric(horizontal: pagePadding),
+                            children: const [EmptyState('등록된 사용자가 없습니다')],
+                          );
+                        }
+                        if (filtered.isEmpty) {
+                          return ListView(
+                            physics: const AlwaysScrollableScrollPhysics(),
+                            padding: const EdgeInsets.symmetric(horizontal: pagePadding),
+                            children: const [EmptyState('일치하는 사용자가 없습니다')],
+                          );
+                        }
+                        return ListView.builder(
+                          physics: const AlwaysScrollableScrollPhysics(),
+                          padding: const EdgeInsets.fromLTRB(pagePadding, 4, pagePadding, 16),
+                          itemCount: filtered.length,
+                          itemBuilder: (context, index) {
+                            final employee = filtered[index];
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 10),
+                              child: _EmployeeTile(
+                                employee: employee,
+                                selected: employee.id == _selectedId,
+                                onTap: _submitting ? null : () => setState(() => _selectedId = employee.id),
+                              ),
+                            );
+                          },
+                        );
+                      },
                     ),
-                    const SizedBox(height: 10),
-                  ],
-                ],
-              );
-            },
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(pagePadding, 8, pagePadding, 16),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (_submitError != null) ...[
+                        ErrorNote(_submitError!),
+                        const SizedBox(height: 12),
+                      ],
+                      FilledButton(
+                        onPressed: _selectedId == null || _submitting ? null : _submit,
+                        child: Text(_submitting ? '연결 중...' : '시작하기'),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
-        ],
+        ),
       ),
     );
   }

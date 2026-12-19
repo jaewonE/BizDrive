@@ -2,8 +2,8 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Upload, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ApiError, api, sha256Hex, unwrap, uploadOriginal } from '../../api/client'
-import { contentType, parseName, plans, problem, type ImportRow, type Plan } from '../../features/trips/importPlan'
+import { API_URL, ApiError, api, sha256Hex, unwrap, uploadOriginal } from '../../api/client'
+import { contentType, loadRememberedTrips, parseName, plans, problem, rememberTrip, type ImportRow, type Plan } from '../../features/trips/importPlan'
 import { getTrip, useEmployees, useTrips, useVehicles } from '../../features/trips/queries'
 import { formatDateTime, formatKm } from '../../lib/format'
 import { Badge, Button, Empty, ErrorNote, IconButton, PageTitle, Panel, Photo, Select } from '../../ui'
@@ -31,6 +31,7 @@ export default function Import() {
   const openTrips = useTrips({ status: 'IN_PROGRESS', vehicle_kind: 'CORPORATE', sort: 'newest', page_size: 100 })
   const [rows, setRows] = useState<ImportRow[]>([])
   const [defaultEmployee, setDefaultEmployee] = useState('')
+  const [remembered, setRemembered] = useState(() => loadRememberedTrips(API_URL))
   const [running, setRunning] = useState(false)
   const [dragging, setDragging] = useState(false)
   const input = useRef<HTMLInputElement>(null)
@@ -40,7 +41,7 @@ export default function Import() {
 
   const vehicleList = useMemo(() => vehicles.data ?? [], [vehicles.data])
   const open = useMemo(() => openTrips.data?.items ?? [], [openTrips.data])
-  const planMap = useMemo(() => plans(rows, vehicleList, open, defaultEmployee), [rows, vehicleList, open, defaultEmployee])
+  const planMap = useMemo(() => plans(rows, vehicleList, open, defaultEmployee, remembered), [rows, vehicleList, open, defaultEmployee, remembered])
   const patch = (key: string, changes: Partial<ImportRow>) => setRows((all) => all.map((r) => (r.key === key ? { ...r, ...changes } : r)))
 
   function add(list: FileList | File[]) {
@@ -84,6 +85,7 @@ export default function Import() {
     if (plan.target === 'new') {
       patch(row.key, { summary: `새 운행 · ${vehicle?.plate_no ?? ''}` })
       result = await unwrap(api.POST('/v1/trips', { body: { id: row.tripId, vehicle_id: plan.vehicleId, started_at: new Date().toISOString(), photo, employee_id: plan.employeeId } }))
+      if (row.n != null && row.k === 1) setRemembered(rememberTrip(API_URL, row.n, result.trip.id))
     } else {
       const dep = plan.target.startsWith('row:') ? plan.target.slice(4) : null
       const tripId = dep ? await (starts.get(dep) ?? Promise.resolve(latest.current.find((r) => r.key === dep)?.resultTripId ?? '')) : plan.target.slice(5)

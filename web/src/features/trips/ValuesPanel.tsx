@@ -3,11 +3,12 @@ import { useEffect, useState } from 'react'
 import { api, unwrap, type Schemas } from '../../api/client'
 import { formatNumber } from '../../lib/format'
 import { Button, Field, Input, Panel, Select } from '../../ui'
+import { ProjectPicker } from '../master/ProjectPicker'
+import { useExpenseCategories, type Project } from '../master/queries'
 import { ODO_SOURCE, fromLocalInput, toLocalInput } from './labels'
-import { currentPhoto, useProjects, type TripDetail } from './queries'
+import { currentPhoto, type TripDetail } from './queries'
 
 const WORK_TYPES = ['외근', '국내출장', '해외출장', '본사'] as const
-const ACCOUNTS = ['복리후생비', '여비교통비', '통신비', '소모품비', '지급수수료', '교육훈련비', '기타'] as const
 const MONEY = [['fuel_cost', '유류비'], ['toll', '통행료'], ['parking', '주차비'], ['per_diem', '일비'], ['holiday_work', '휴일근무'], ['etc_amount', '기타 금액']] as const
 
 type Draft = Record<string, string>
@@ -22,19 +23,49 @@ function serverDraft(trip: TripDetail): Draft {
     started: toLocalInput(trip.started_at), ended: toLocalInput(trip.ended_at),
     origin: text(trip.origin), destination: text(trip.destination), waypoints: trip.waypoints.join(', '),
     project: trip.project?.id ?? '', doc: text(trip.document_no),
-    work_type: text(e?.work_type), account_title: text(e?.account_title ?? '여비교통비'), client_name: text(e?.client_name), note: text(e?.note),
+    work_type: text(e?.work_type), account: text(e?.account), sub_account: text(e?.sub_account), client_name: text(e?.client_name), note: text(e?.note),
     ...Object.fromEntries(MONEY.map(([k]) => [k, text(e?.[k])])),
   }
 }
 
 export function ValuesPanel({ trip, report, onDirty }: { trip: TripDetail; report: (e: unknown) => void; onDirty: (dirty: boolean) => void }) {
   const qc = useQueryClient()
-  const projects = useProjects()
+  const categories = useExpenseCategories()
   const base = serverDraft(trip)
   const [draft, setDraft] = useState<Draft>({})
+  const projectKey = `${trip.id}:${trip.project?.id ?? ''}`
+  const [pickedProject, setPickedProject] = useState<{ key: string; project: Project | null } | null>(null)
   const [saved, setSaved] = useState(false)
+
   const value = (key: string) => draft[key] ?? base[key]
-  const edit = (key: string, v: string) => { setSaved(false); setDraft((d) => (v === base[key] ? Object.fromEntries(Object.entries(d).filter(([k]) => k !== key)) : { ...d, [key]: v })) }
+  const edit = (key: string, v: string) => {
+    setSaved(false)
+    setDraft((d) => (v === base[key] ? Object.fromEntries(Object.entries(d).filter(([k]) => k !== key)) : { ...d, [key]: v }))
+  }
+  const changeAccount = (nextAccount: string) => {
+    setSaved(false)
+    setDraft((d) => {
+      const next = { ...d }
+      if (nextAccount === base.account) delete next.account
+      else next.account = nextAccount
+      if ('' === base.sub_account) delete next.sub_account
+      else next.sub_account = ''
+      return next
+    })
+  }
+  const changeProject = (next: Project | null) => {
+    setPickedProject({ key: projectKey, project: next })
+    edit('project', next?.id ?? '')
+  }
+
+  const currentProject: Project | null = pickedProject && pickedProject.key === projectKey ? pickedProject.project : (trip.project ?? null)
+  const currentAccount = value('account')
+  const currentSubAccount = value('sub_account')
+  const categoryList = categories.data ?? []
+  const selectedCategory = categoryList.find((c) => c.account === currentAccount)
+  const subAccounts = selectedCategory?.sub_accounts ?? []
+  const hasLegacyAccount = currentAccount !== '' && !categoryList.some((c) => c.account === currentAccount)
+  const hasLegacySubAccount = currentSubAccount !== '' && !subAccounts.includes(currentSubAccount)
 
   const dirtyKeys = Object.keys(draft)
   useEffect(() => onDirty(dirtyKeys.length > 0), [dirtyKeys.length, onDirty])
@@ -60,7 +91,14 @@ export function ValuesPanel({ trip, report, onDirty }: { trip: TripDetail; repor
       if ('waypoints' in d) tripBody.waypoints = d.waypoints.split(',').map((s) => s.trim()).filter(Boolean)
       if ('project' in d) tripBody.project_id = d.project || null
       if ('doc' in d) tripBody.document_no = d.doc || null
-      const expense: Schemas['Expense'] & { account_title: NonNullable<Schemas['Expense']['account_title']> } = { account_title: (d.account_title ?? base.account_title) as NonNullable<Schemas['Expense']['account_title']> }
+
+      const expense: Schemas['Expense'] = {}
+      if ('account' in d) {
+        expense.account = d.account || null
+        expense.sub_account = (d.sub_account ?? '') || null
+      } else if ('sub_account' in d) {
+        expense.sub_account = d.sub_account || null
+      }
       for (const [k] of MONEY) if (k in d) expense[k] = toNumber(d[k])
       if ('note' in d) expense.note = d.note || null
       if ('client_name' in d) expense.client_name = d.client_name || null
@@ -68,9 +106,14 @@ export function ValuesPanel({ trip, report, onDirty }: { trip: TripDetail; repor
 
       let version = trip.version
       if (Object.keys(tripBody).length > 0) version = (await unwrap(api.PATCH('/v1/trips/{trip_id}', { params: { path: { trip_id: trip.id } }, body: { version, ...tripBody } }))).version
-      if (Object.keys(expense).length > 1 || 'account_title' in d) await unwrap(api.PATCH('/v1/trips/{trip_id}/expense', { params: { path: { trip_id: trip.id } }, body: { version, ...expense } }))
+      if (Object.keys(expense).length > 0) {
+        await unwrap(api.PATCH('/v1/trips/{trip_id}/expense', {
+          params: { path: { trip_id: trip.id } },
+          body: { version, ...expense },
+        }))
+      }
     },
-    onSuccess: () => { setDraft({}); setSaved(true); refresh() },
+    onSuccess: () => { setDraft({}); setPickedProject(null); setSaved(true); refresh() },
     onError: (e) => { refresh(); report(e) },
   })
 
@@ -122,13 +165,7 @@ export function ValuesPanel({ trip, report, onDirty }: { trip: TripDetail; repor
         <Field label="목적지">{(id) => <Input id={id} disabled={locked} placeholder="-" value={value('destination')} onChange={(e) => edit('destination', e.target.value)} />}</Field>
         <Field label="경유지 (쉼표로 구분)" className="sm:col-span-2">{(id) => <Input id={id} disabled={locked} placeholder="-" value={value('waypoints')} onChange={(e) => edit('waypoints', e.target.value)} />}</Field>
         <Field label="프로젝트">
-          {(id) => (
-            <Select id={id} disabled={locked} value={value('project')} onChange={(e) => edit('project', e.target.value)}>
-              <option value="">-</option>
-              {trip.project && !projects.data?.some((p) => p.id === trip.project?.id) && <option value={trip.project.id}>{trip.project.code} {trip.project.name}</option>}
-              {projects.data?.map((p) => <option key={p.id} value={p.id}>{p.code} {p.name}</option>)}
-            </Select>
-          )}
+          {(id) => <ProjectPicker id={id} disabled={locked} value={currentProject} onChange={changeProject} />}
         </Field>
         {personal && <Field label="업무 문서번호">{(id) => <Input id={id} disabled={locked} placeholder="-" value={value('doc')} onChange={(e) => edit('doc', e.target.value)} />}</Field>}
       </div>
@@ -137,12 +174,30 @@ export function ValuesPanel({ trip, report, onDirty }: { trip: TripDetail; repor
         <>
           <h3 className="mb-3 mt-6 text-sub">경비</h3>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
-            <Field label="계정과목">{(id) => <Select id={id} disabled={locked} value={value('account_title')} onChange={(e) => edit('account_title', e.target.value)}>{ACCOUNTS.map((a) => <option key={a}>{a}</option>)}</Select>}</Field>
+            <Field label="계정">
+              {(id) => (
+                <Select id={id} disabled={locked} value={currentAccount} onChange={(e) => changeAccount(e.target.value)}>
+                  <option value="">계정 선택</option>
+                  {hasLegacyAccount && <option value={currentAccount}>{currentAccount}</option>}
+                  {categoryList.map((c) => <option key={c.account} value={c.account}>{c.account}</option>)}
+                </Select>
+              )}
+            </Field>
+            <Field label="세부계정">
+              {(id) => (
+                <Select id={id} disabled={locked || (subAccounts.length === 0 && !hasLegacySubAccount)} value={currentSubAccount} onChange={(e) => edit('sub_account', e.target.value)}>
+                  <option value="">{subAccounts.length === 0 ? '해당 없음' : '세부계정 선택'}</option>
+                  {hasLegacySubAccount && <option value={currentSubAccount}>{currentSubAccount}</option>}
+                  {subAccounts.map((sub) => <option key={sub} value={sub}>{sub}</option>)}
+                </Select>
+              )}
+            </Field>
             <Field label="근무 구분">{(id) => <Select id={id} disabled={locked} value={value('work_type')} onChange={(e) => edit('work_type', e.target.value)}><option value="">-</option>{WORK_TYPES.map((a) => <option key={a}>{a}</option>)}</Select>}</Field>
             <Field label="거래처">{(id) => <Input id={id} disabled={locked} placeholder="-" value={value('client_name')} onChange={(e) => edit('client_name', e.target.value)} />}</Field>
             {MONEY.map(([k, label]) => money(k, `${label} (원)`))}
             <Field label="비고" className="sm:col-span-2 xl:col-span-3">{(id) => <Input id={id} disabled={locked} placeholder="-" value={value('note')} onChange={(e) => edit('note', e.target.value)} />}</Field>
           </div>
+          {categories.isError && <p role="alert" className="mt-3 text-control text-danger-fg">{categories.error.message}</p>}
         </>
       )}
       {saved && !save.isPending && <p role="status" className="mt-4 text-control text-success-fg">저장했습니다</p>}

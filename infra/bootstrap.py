@@ -36,6 +36,11 @@ with connect("postgres") as c:
 with connect("bizdrive") as c, c.transaction():
     if not c.execute("SELECT to_regclass('public.employee')").fetchone()[0]:
         c.execute(Path("db/schema.sql").read_text())
+    else:
+        migrations_dir = Path("db/migrations")
+        if migrations_dir.is_dir():
+            for mig in sorted(migrations_dir.glob("*.sql")):
+                c.execute(mig.read_text())
     c.execute("""
         REVOKE ALL ON DATABASE bizdrive FROM PUBLIC;
         GRANT CONNECT ON DATABASE bizdrive TO bizdrive_app;
@@ -55,10 +60,16 @@ with connect("bizdrive") as c, c.transaction():
 with connect("bizdrive", "bizdrive_app") as c:
     c.execute("SELECT 1 FROM app_setting")
 ssm = session.client("ssm")
-key = dotenv_values("../.env").get("OPENAI_API_KEY")
+env = dotenv_values("../.env")
+key = env.get("OPENAI_API_KEY")
 if not key:
     raise SystemExit("OpenAI 키가 없습니다")
 ssm.put_parameter(Name="bizdrive-openai", Value=key, Type="SecureString", Overwrite=True)
+erp_key = env.get("ERP_API_KEY")
+if env.get("ERP_API_URL") and not erp_key:
+    raise SystemExit("ERP API 키가 없습니다")
+if erp_key:
+    ssm.put_parameter(Name="bizdrive-erp", Value=erp_key, Type="SecureString", Overwrite=True)
 try:
     ssm.put_parameter(Name="bizdrive-jwt", Value=secrets.token_urlsafe(48), Type="SecureString")
 except ssm.exceptions.ParameterAlreadyExists:

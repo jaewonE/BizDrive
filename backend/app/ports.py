@@ -46,9 +46,16 @@ class ExternalVehicle:
     model: str
 
 
+@dataclass(frozen=True)
+class ExternalExpenseCategory:
+    account: str
+    sub_accounts: list[str]
+
+
 class MasterData(Protocol):
-    """조직도, 프로젝트, 법인차량 목록. 명세가 오면 adapters/rest/external.py만 고친다."""
+    """ERP의 조직도, 프로젝트, 법인차량, 비용 계정."""
 
     def employees(self) -> list[ExternalEmployee]: ...
-    def projects(self) -> list[ExternalProject]: ...
+    def search_projects(self, q: str) -> list[ExternalProject]: ...  # q 2~50자, 최대 10건. active=False는 완료된 프로젝트
     def corporate_vehicles(self) -> list[ExternalVehicle]: ...
+    def expense_categories(self) -> list[ExternalExpenseCategory]: ...

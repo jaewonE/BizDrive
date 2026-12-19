@@ -151,8 +151,14 @@ class ManualVehicle extends Notifier<String?> {
 final manualVehicleProvider = NotifierProvider<ManualVehicle, String?>(ManualVehicle.new);
 
 final projectsProvider = FutureProvider.autoDispose.family<List<Project>, String>((ref, query) async {
-  final rows = await ref.watch(apiProvider).get('/v1/projects', {'q': query.isEmpty ? null : query}) as List;
+  final trimmed = query.trim();
+  final rows = await ref.watch(apiProvider).get('/v1/projects', {'q': trimmed.length < 2 ? null : trimmed}) as List;
   return [for (final r in rows) Project.fromJson(r as Json)];
+}, retry: (_, _) => null);
+
+final expenseCategoriesProvider = FutureProvider.autoDispose<List<ExpenseCategory>>((ref) async {
+  final rows = await ref.watch(apiProvider).get('/v1/expense-categories') as List;
+  return [for (final r in rows) ExpenseCategory.fromJson(r as Json)];
 }, retry: (_, _) => null);
 
 /// 직전 운행의 목적지. 이번 운행의 출발지 기본값이다.

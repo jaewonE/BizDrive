@@ -17,8 +17,20 @@ class Employee {
 }
 
 class Project {
-  Project.fromJson(Json j) : id = j['id'] as String, code = j['code'] as String, name = j['name'] as String;
+  Project.fromJson(Json j)
+    : id = j['id'] as String, code = j['code'] as String, name = j['name'] as String,
+      completed = j['completed'] as bool? ?? false;
   final String id, code, name;
+  final bool completed;
+  Json toJson() => {'id': id, 'code': code, 'name': name, 'completed': completed};
+}
+
+class ExpenseCategory {
+  ExpenseCategory.fromJson(Json j)
+    : account = j['account'] as String,
+      subAccounts = (j['sub_accounts'] as List?)?.cast<String>() ?? const [];
+  final String account;
+  final List<String> subAccounts;
 }
 
 class Issue {

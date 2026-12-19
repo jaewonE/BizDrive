@@ -5,6 +5,7 @@ from uuid import UUID
 from fastapi import APIRouter, Query, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
+from app import sync
 from app.adapters import get_queue
 from app.api.deps import AdminUser, CurrentUser
 from app.db import transaction
@@ -65,6 +66,8 @@ class Patch(Version):
 
 
 class Expense(Version):
+    account: str | None = None
+    sub_account: str | None = None
     account_title: Literal[
         "복리후생비", "여비교통비", "통신비", "소모품비", "지급수수료", "교육훈련비", "기타"
     ] = "여비교통비"
@@ -176,8 +179,13 @@ def review_trip(trip_id: UUID, body: Review, user: AdminUser):
 
 @router.patch("/trips/{trip_id}/expense", operation_id="updateExpense")
 def update_expense(trip_id: UUID, body: Expense, user: CurrentUser):
+    categories = (
+        sync.get_expense_categories()
+        if (body.account is not None or body.sub_account is not None)
+        else None
+    )
     with transaction() as c:
-        trips.expense(c, trip_id, user, body)
+        trips.expense(c, trip_id, user, body, categories=categories)
         return trips.detail(c, trip_id)
 
 

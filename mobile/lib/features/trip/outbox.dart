@@ -559,7 +559,7 @@ final outboxProvider = NotifierProvider<OutboxController, OutboxData>(OutboxCont
 const tripFieldLabels = <String, String>{
   'origin': '출발지', 'waypoints': '경유지', 'destination': '목적지', 'project_id': '프로젝트', 'document_no': '업무 문서번호',
   'started_at': '출발 일시', 'ended_at': '도착 일시', 'departure_odo_km': '출발 ODO', 'arrival_odo_km': '도착 ODO',
-  'fuel_cost': '유류비', 'toll': '통행료',
+  'account': '비용 계정', 'sub_account': '세부계정', 'fuel_cost': '유류비', 'toll': '통행료',
 };
 
 /// 서버 운행의 해당 항목 값을 화면 문자열로. 비교와 일치 검사에 같이 쓴다.

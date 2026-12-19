@@ -44,7 +44,7 @@ void main() {
       if (request.url.path == '/v1/employees') {
         return http.Response.bytes(
           utf8.encode(jsonEncode([
-            {'id': 'emp-1', 'name': '김민수', 'department': '영업팀'},
+            {'id': 'emp-1', 'name': '가상갑', 'department': '영업팀'},
             {'id': 'emp-2', 'name': '박지연', 'department': '개발팀'},
           ])),
           200,
@@ -73,14 +73,14 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('연결됨'), findsOneWidget);
-    expect(find.text('김민수'), findsOneWidget);
+    expect(find.text('가상갑'), findsOneWidget);
     expect(find.text('박지연'), findsOneWidget);
 
     // 부서 검색
     await tester.enterText(find.byType(TextField), '개발');
     await tester.pumpAndSettle();
 
-    expect(find.text('김민수'), findsNothing);
+    expect(find.text('가상갑'), findsNothing);
     expect(find.text('박지연'), findsOneWidget);
 
     // 선택 후 시작하기
@@ -102,7 +102,7 @@ void main() {
       if (request.url.path == '/v1/employees') {
         return http.Response.bytes(
           utf8.encode(jsonEncode([
-            {'id': 'emp-1', 'name': '김민수', 'department': '영업팀'},
+            {'id': 'emp-1', 'name': '가상갑', 'department': '영업팀'},
           ])),
           200,
           headers: {'content-type': 'application/json; charset=utf-8'},
@@ -153,5 +153,54 @@ void main() {
 
     expect(find.text('사용자 목록 조회에 실패했습니다'), findsOneWidget);
     expect(find.text('다시 시도'), findsOneWidget);
+  });
+
+  testWidgets('직원이 120명이어도 ListView.builder로 스크롤 및 검색이 동작한다', (tester) async {
+    final employees = [
+      for (var i = 1; i <= 120; i++)
+        {'id': 'emp-$i', 'name': '테스트직원$i', 'department': '부서${(i % 5) + 1}'},
+    ];
+    final mockHttp = MockClient((request) async {
+      if (request.url.path == '/v1/health') {
+        return http.Response(jsonEncode({'status': 'ok'}), 200);
+      }
+      if (request.url.path == '/v1/employees') {
+        return http.Response.bytes(
+          utf8.encode(jsonEncode(employees)),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      return http.Response('{}', 404);
+    });
+
+    final fakeSession = _FakeSessionController();
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          apiProvider.overrideWithValue(ApiClient(client: mockHttp)),
+          sessionProvider.overrideWith(() => fakeSession),
+        ],
+        child: MaterialApp(theme: buildTheme(), home: const UserSelectScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byType(ListView), findsOneWidget);
+    expect(find.text('테스트직원1'), findsOneWidget);
+    // 120명 전체가 한꺼번에 빌드되지 않는다.
+    expect(find.text('테스트직원120'), findsNothing);
+
+    await tester.scrollUntilVisible(
+      find.text('테스트직원120'),
+      500,
+      scrollable: find.descendant(of: find.byType(ListView), matching: find.byType(Scrollable)),
+    );
+    await tester.tap(find.text('테스트직원120'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('시작하기'));
+    await tester.pumpAndSettle();
+    expect(fakeSession.selectedEmployeeId, 'emp-120');
   });
 }

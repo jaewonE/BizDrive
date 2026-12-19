@@ -5,7 +5,7 @@
 - **웹**: https://jaewone.github.io/BizDrive/ (로그인 없이 역할과 이름만 고릅니다)
 - **앱**: [Releases](https://github.com/jaewonE/BizDrive/releases)의 Android APK. iOS는 소스로 빌드합니다
 
-화면에 나오는 직원, 프로젝트, 차량, 거래처는 모두 가상 데이터입니다.
+조직도, 프로젝트, 법인차량, 비용 계정은 해커톤 ERP API에서 가져옵니다. 저장소에는 실제 데이터를 넣지 않으며, 시험은 가상 데이터만 씁니다.
 
 ## 동작 방식
 
@@ -46,4 +46,4 @@ cd ../mobile && flutter run --dart-define=API_URL=http://localhost:8000
 
 엑셀을 받으려면 양식 파일이 필요합니다. 양식은 회사 자료라 저장소에 없으며, `private/templates/`에 원본을 두고 `backend/scripts/make_public_templates.py`를 실행하면 거래처와 작성자 이름을 지운 양식이 만들어집니다.
 
-조직도·프로젝트·법인차량 API는 명세가 공개되기 전이라 임시 REST 서버(`backend/app/external_mock`)로 대신합니다. 실제 주소를 `.env`에 넣고 `backend/app/adapters/rest/external.py`의 변환 함수만 고치면 바뀝니다.
+ERP 주소(`ERP_API_URL`)와 키(`ERP_API_KEY`)를 `.env`에 넣으면 실제 ERP에서 가져오고, 비워 두면 가상 데이터를 주는 임시 REST 서버(`backend/app/external_mock`)로 동작합니다.

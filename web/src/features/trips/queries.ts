@@ -28,8 +28,5 @@ export const useVehicles = (kind?: Schemas['VehicleKind']) =>
 export const useEmployees = () =>
   useQuery({ queryKey: ['employees'], queryFn: () => unwrap(api.GET('/v1/employees', {})), staleTime: 300_000 })
 
-export const useProjects = () =>
-  useQuery({ queryKey: ['projects'], queryFn: () => unwrap(api.GET('/v1/projects', {})), staleTime: 300_000 })
-
 export const currentPhoto = (trip: TripDetail, phase: Schemas['Phase']) => trip.photos.find((photo) => photo.phase === phase && photo.is_current) ?? null
 export const isAnalyzing = (photo: Photo | null) => photo != null && ['AWAITING_UPLOAD', 'QUEUED', 'ANALYZING'].includes(photo.analysis_status)

@@ -15,6 +15,12 @@ class ProjectOut(BaseModel):
     id: UUID
     code: str
     name: str
+    completed: bool = False
+
+
+class ExpenseCategoryOut(BaseModel):
+    account: str
+    sub_accounts: list[str]
 
 
 class VehicleRef(BaseModel):

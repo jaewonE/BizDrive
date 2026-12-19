@@ -20,7 +20,7 @@ class _FakeSessionController extends SessionController {
         token: 'tok-test',
         expiresAt: DateTime.now().add(const Duration(hours: 1)),
         employeeId: 'emp-1',
-        name: '김민수',
+        name: '가상갑',
         department: '영업팀',
       );
 

@@ -44,6 +44,7 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> with Widget
   Object? _error;
   bool _loaded = false;
   Project? _project;
+  String? _account, _subAccount;
   bool _editDeparture = false, _editArrival = false;
   bool _originDefaulted = false, _pollStopped = false;
   Duration _pollElapsed = Duration.zero;
@@ -161,6 +162,12 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> with Widget
       final value = _pendingExpense.containsKey(key) ? _pendingExpense[key] : trip?.expense?[key];
       if (c.text != (value?.toString() ?? '')) c.text = value?.toString() ?? '';
     }
+    if (!_dirty.contains('account')) {
+      _account = _pendingExpense.containsKey('account') ? _pendingExpense['account'] as String? : trip?.expense?['account'] as String?;
+    }
+    if (!_dirty.contains('sub_account')) {
+      _subAccount = _pendingExpense.containsKey('sub_account') ? _pendingExpense['sub_account'] as String? : trip?.expense?['sub_account'] as String?;
+    }
   }
 
   // ───────── 불러오기와 판독 조회 ─────────
@@ -264,6 +271,8 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> with Widget
     'project_id' => _project?.id,
     'departure_odo_km' => _intOrNull(_departureOdo.text, 1),
     'arrival_odo_km' => _intOrNull(_arrivalOdo.text, 1),
+    'account' => _account,
+    'sub_account' => _subAccount,
     'fuel_cost' => _intOrNull(_fuel.text, 0),
     'toll' => _intOrNull(_toll.text, 0),
     _ => null,
@@ -289,12 +298,13 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> with Widget
       final value = _value(key);
       if (identical(value, _invalid)) continue;
       sent[key] = value;
-      (key == 'fuel_cost' || key == 'toll' ? expense : fields)[key] = value;
+      final isExpense = key == 'fuel_cost' || key == 'toll' || key == 'account' || key == 'sub_account';
+      (isExpense ? expense : fields)[key] = value;
     }
     final project = _project;
     final version = trip?.version;
     if (fields.isNotEmpty) {
-      await _outbox.enqueueUpdate(_id, fields, serverVersion: version, project: !fields.containsKey('project_id') ? null : project == null ? null : {'id': project.id, 'code': project.code, 'name': project.name});
+      await _outbox.enqueueUpdate(_id, fields, serverVersion: version, project: !fields.containsKey('project_id') ? null : project?.toJson());
     }
     if (expense.isNotEmpty) await _outbox.enqueueExpense(_id, expense, serverVersion: version);
     if (!mounted) return;
@@ -310,7 +320,7 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> with Widget
 
   Future<void> _pickProject() async {
     final result = await showModalBottomSheet<_ProjectChoice>(
-      context: context, isScrollControlled: true, builder: (_) => const _ProjectSheet());
+      context: context, isScrollControlled: true, builder: (_) => _ProjectSheet(selected: _project));
     if (result == null || !mounted) return;
     setState(() {
       _project = result.project;
@@ -597,13 +607,104 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> with Widget
 
   Tone _tone(Issue issue) => switch (issue.severity) { 'ERROR' => Tone.danger, 'WARNING' => Tone.warning, _ => Tone.info };
 
-  Widget _expensePanel() => Panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-    const Text('경비', style: AppText.section),
-    const SizedBox(height: 16),
-    _field('유류비', _fuel, 'fuel_cost', type: TextInputType.number, suffix: '원', digits: true),
-    const SizedBox(height: 16),
-    _field('통행료', _toll, 'toll', type: TextInputType.number, suffix: '원', digits: true),
-  ]));
+  void _selectAccount(String? value) {
+    _account = value;
+    _subAccount = null;
+    _dirty
+      ..add('account')
+      ..add('sub_account');
+    _save?.cancel();
+    _save = Timer(const Duration(milliseconds: 800), () => unawaited(_flush()));
+    if (mounted) setState(() {});
+  }
+
+  Widget _expensePanel() {
+    final categoriesAsync = ref.watch(expenseCategoriesProvider);
+    return Panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const Text('경비', style: AppText.section),
+      const SizedBox(height: 16),
+      categoriesAsync.when(
+        loading: () => const Labeled(
+          label: '비용 계정',
+          child: Padding(
+            padding: EdgeInsets.symmetric(vertical: 12),
+            child: Row(children: [
+              SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+              SizedBox(width: 8),
+              Text('불러오는 중', style: AppText.control),
+            ]),
+          ),
+        ),
+        error: (_, _) => Labeled(
+          label: '비용 계정',
+          child: Row(children: [
+            Expanded(
+              child: Text(
+                _account ?? '목록을 불러오지 못했습니다',
+                style: AppText.control,
+              ),
+            ),
+            TextButton(onPressed: () => ref.invalidate(expenseCategoriesProvider), child: const Text('다시 시도')),
+          ]),
+        ),
+        data: (categories) {
+          final accountNames = [
+            for (final c in categories) c.account,
+            if (_account != null && !categories.any((c) => c.account == _account)) _account!,
+          ];
+          final selectedCategory = categories.where((c) => c.account == _account).firstOrNull;
+          final subAccounts = [
+            if (selectedCategory != null) ...selectedCategory.subAccounts,
+            if (selectedCategory != null &&
+                selectedCategory.subAccounts.isNotEmpty &&
+                _subAccount != null &&
+                !selectedCategory.subAccounts.contains(_subAccount))
+              _subAccount!,
+          ];
+          return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Labeled(
+              label: '비용 계정',
+              child: DropdownButtonFormField<String?>(
+                key: ValueKey('expense-account-${_account ?? ''}'),
+                initialValue: _account,
+                isExpanded: true,
+                decoration: const InputDecoration(hintText: '선택'),
+                items: [
+                  const DropdownMenuItem<String?>(value: null, child: Text('선택 안 함')),
+                  for (final name in accountNames) DropdownMenuItem<String?>(value: name, child: Text(name)),
+                ],
+                onChanged: _readOnly ? null : _selectAccount,
+              ),
+            ),
+            if (subAccounts.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              Labeled(
+                label: '세부계정',
+                child: DropdownButtonFormField<String?>(
+                  key: ValueKey('expense-sub-${_account ?? ''}-${_subAccount ?? ''}'),
+                  initialValue: _subAccount,
+                  isExpanded: true,
+                  decoration: const InputDecoration(hintText: '선택'),
+                  items: [
+                    const DropdownMenuItem<String?>(value: null, child: Text('선택 안 함')),
+                    for (final sub in subAccounts) DropdownMenuItem<String?>(value: sub, child: Text(sub)),
+                  ],
+                  onChanged: _readOnly ? null : (v) {
+                    _subAccount = v;
+                    _changed('sub_account');
+                  },
+                ),
+              ),
+            ],
+          ]);
+        },
+      ),
+      const SizedBox(height: 16),
+      _field('유류비', _fuel, 'fuel_cost', type: TextInputType.number, suffix: '원', digits: true),
+      const SizedBox(height: 16),
+      _field('통행료', _toll, 'toll', type: TextInputType.number, suffix: '원', digits: true),
+    ]));
+  }
 
   Widget _refuelPanel(OutboxData queue) {
     final refuels = _trip?.refuels ?? const <Refuel>[];
@@ -665,34 +766,103 @@ class _ProjectChoice {
 }
 
 class _ProjectSheet extends ConsumerStatefulWidget {
-  const _ProjectSheet();
+  const _ProjectSheet({this.selected});
+  final Project? selected;
 
   @override
   ConsumerState<_ProjectSheet> createState() => _ProjectSheetState();
 }
 
 class _ProjectSheetState extends ConsumerState<_ProjectSheet> {
+  final _controller = TextEditingController();
+  Timer? _debounce;
+  String _input = '';
   String _query = '';
+
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _onChanged(String value) {
+    final trimmed = value.trim();
+    _debounce?.cancel();
+    setState(() => _input = trimmed);
+    if (trimmed.length < 2) {
+      if (_query.isNotEmpty) setState(() => _query = '');
+      return;
+    }
+    _debounce = Timer(const Duration(milliseconds: 300), () {
+      if (mounted) setState(() => _query = trimmed);
+    });
+  }
+
+  Widget _tile(Project p, {required bool isSelected}) => ListTile(
+        selected: isSelected,
+        selectedTileColor: AppColors.blue100,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        title: Text('${p.code} ${p.name}'),
+        trailing: p.completed ? const StatusBadge('완료', tone: Tone.success) : null,
+        onTap: () => Navigator.of(context).pop(_ProjectChoice(p)),
+      );
 
   @override
   Widget build(BuildContext context) {
     final projects = ref.watch(projectsProvider(_query));
+    final selected = widget.selected;
     return Padding(
       padding: EdgeInsets.fromLTRB(pagePadding, 20, pagePadding, MediaQuery.of(context).viewInsets.bottom + 20),
       child: SizedBox(height: MediaQuery.of(context).size.height * 0.6, child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         const Text('프로젝트', style: AppText.section),
         const SizedBox(height: 12),
-        TextField(decoration: const InputDecoration(hintText: '이름이나 번호로 찾기'), onChanged: (v) => setState(() => _query = v.trim())),
+        TextField(
+          controller: _controller,
+          decoration: InputDecoration(
+            hintText: '번호나 이름을 2자 이상 입력하세요',
+            prefixIcon: const Icon(Icons.search, color: AppColors.muted),
+            suffixIcon: _input.isEmpty
+                ? null
+                : IconButton(
+                    tooltip: '검색어 지우기',
+                    icon: const Icon(Icons.close, color: AppColors.muted),
+                    onPressed: () {
+                      _controller.clear();
+                      _onChanged('');
+                    },
+                  ),
+          ),
+          onChanged: _onChanged,
+        ),
+        if (_input.length < 2) ...[
+          const SizedBox(height: 8),
+          const Text('번호나 이름을 2자 이상 입력하세요', style: AppText.control),
+        ],
         const SizedBox(height: 12),
         Expanded(child: projects.when(
           loading: () => const Center(child: CircularProgressIndicator()),
           error: (e, _) => ErrorNote(e, onRetry: () => ref.invalidate(projectsProvider(_query))),
-          data: (rows) => ListView(children: [
-            ListTile(title: const Text('프로젝트 없음'), onTap: () => Navigator.of(context).pop(const _ProjectChoice(null))),
-            if (rows.isEmpty) const EmptyState('찾는 프로젝트가 없습니다'),
-            for (final p in rows) ListTile(
-              title: Text('${p.code} ${p.name}'), onTap: () => Navigator.of(context).pop(_ProjectChoice(p))),
-          ]))),
+          data: (rows) {
+            final keepSelected = selected != null && !rows.any((p) => p.id == selected.id);
+            return ListView(children: [
+              ListTile(title: const Text('프로젝트 없음'), onTap: () => Navigator.of(context).pop(const _ProjectChoice(null))),
+              if (keepSelected) ...[
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
+                  child: Text('현재 선택', style: AppText.control),
+                ),
+                _tile(selected, isSelected: true),
+              ],
+              if (_query.isEmpty && rows.isNotEmpty)
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
+                  child: Text('최근 사용', style: AppText.control),
+                ),
+              if (rows.isEmpty) const EmptyState('찾는 프로젝트가 없습니다'),
+              for (final p in rows) _tile(p, isSelected: selected?.id == p.id),
+            ]);
+          })),
       ])));
   }
 }

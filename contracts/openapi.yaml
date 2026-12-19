@@ -44,8 +44,15 @@ paths:
     get:
       tags: [master]
       operationId: listProjects
-      parameters: [{ name: q, in: query, schema: { type: string } }]
+      description: ERP 프로젝트 검색. q가 2자 이상이면 ERP에서 찾아 최대 10건, 짧거나 없으면 최근 운행에 쓴 프로젝트를 최대 10건 준다. ERP가 멈추면 저장된 프로젝트에서 찾는다
+      parameters: [{ name: q, in: query, schema: { type: string, maxLength: 50 } }]
       responses: { '200': { description: 목록, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Project' } } } } } }
+  /v1/expense-categories:
+    get:
+      tags: [master]
+      operationId: listExpenseCategories
+      description: ERP 비용 계정과 세부계정
+      responses: { '200': { description: 목록, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/ExpenseCategory' } } } } } }
   /v1/vehicles:
     get:
       tags: [master]
@@ -459,7 +466,8 @@ components:
     SessionCreate: { type: object, required: [role, employee_id], properties: { role: { $ref: '#/components/schemas/Role' }, employee_id: { type: string, format: uuid }, client: { type: string, enum: [app, mcp], description: mcp면 변경 로그에 MCP로 남는다 } } }
     Session: { type: object, required: [token, expires_at, role, employee], properties: { token: { type: string }, expires_at: { type: string, format: date-time }, role: { $ref: '#/components/schemas/Role' }, employee: { $ref: '#/components/schemas/Employee' } } }
     Employee: { type: object, required: [id, name, department], properties: { id: { type: string, format: uuid }, name: { type: string }, department: { type: string } } }
-    Project: { type: object, required: [id, code, name], properties: { id: { type: string, format: uuid }, code: { type: string }, name: { type: string } } }
+    Project: { type: object, required: [id, code, name, completed], properties: { id: { type: string, format: uuid }, code: { type: string }, name: { type: string }, completed: { type: boolean, description: ERP에서 완료된 프로젝트. 고를 수는 있다 } } }
+    ExpenseCategory: { type: object, required: [account, sub_accounts], properties: { account: { type: string }, sub_accounts: { type: array, items: { type: string } } } }
     VehicleRef: { type: object, required: [id, kind, plate_no, model], properties: { id: { type: string, format: uuid }, kind: { $ref: '#/components/schemas/VehicleKind' }, plate_no: { type: string }, model: { type: string } } }
     Vehicle:
       allOf:
@@ -563,7 +571,9 @@ components:
     Expense:
       type: object
       properties:
-        account_title: { type: string, enum: [복리후생비, 여비교통비, 통신비, 소모품비, 지급수수료, 교육훈련비, 기타], default: 여비교통비 }
+        account: { type: [string, 'null'], description: ERP 비용 계정. 보내면 account_title은 서버가 정한다 }
+        sub_account: { type: [string, 'null'], description: account의 세부계정. account가 바뀌었는데 보내지 않으면 null이 된다 }
+        account_title: { type: string, enum: [복리후생비, 여비교통비, 통신비, 소모품비, 지급수수료, 교육훈련비, 기타], description: 엑셀 양식의 계정과목. 없으면 여비교통비 }
         work_type: { type: [string, 'null'], enum: [외근, 국내출장, 해외출장, 본사, null] }
         client_name: { type: [string, 'null'] }
         fuel_cost: { type: [integer, 'null'], minimum: 0 }

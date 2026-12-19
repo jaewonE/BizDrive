@@ -34,7 +34,7 @@ Map<String, dynamic> _tripJson({
         'owner_id': null,
         'current_odo_km': 25000,
       },
-      'employee': {'id': 'emp-1', 'name': '김민수', 'department': '영업팀'},
+      'employee': {'id': 'emp-1', 'name': '가상갑', 'department': '영업팀'},
       'department': '영업팀',
       'project': null,
       'reservation_id': null,

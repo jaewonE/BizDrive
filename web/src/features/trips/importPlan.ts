@@ -23,35 +23,81 @@ export type ImportRow = {
 }
 
 export type Plan = { target: string; vehicleId: string; employeeId: string }
+export type RememberedTrips = Record<number, string>
+
+const rememberedKey = (apiUrl: string) => `bizdrive:import-trips:${apiUrl.replace(/\/+$/, '')}`
+
+export function loadRememberedTrips(apiUrl: string): RememberedTrips {
+  try {
+    const raw = typeof localStorage === 'undefined' ? null : localStorage.getItem(rememberedKey(apiUrl))
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const out: RememberedTrips = {}
+    for (const [key, val] of Object.entries(parsed)) {
+      const n = Number(key)
+      if (Number.isInteger(n) && n >= 1 && typeof val === 'string' && val) out[n] = val
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+export function rememberTrip(apiUrl: string, n: number, tripId: string): RememberedTrips {
+  const next = { ...loadRememberedTrips(apiUrl), [n]: tripId }
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(rememberedKey(apiUrl), JSON.stringify(next))
+  } catch { /* 저장소를 쓸 수 없는 환경에서는 무시한다 */ }
+  return next
+}
 
 export function parseName(name: string): { n: number | null; k: 1 | 2 | null } {
   const match = /^\s*(\d+)\s*-\s*([12])(?!\d)/.exec(name)
   return match ? { n: Number(match[1]), k: Number(match[2]) as 1 | 2 } : { n: null, k: null }
 }
 
-/** 법인차량 번호판 끝 두 자리가 N인 차량. 둘 이상이면 고르지 않는다 */
-export function vehicleByNumber(n: number, vehicles: Schemas['Vehicle'][]) {
-  const tail = String(n).padStart(2, '0')
-  const found = vehicles.filter((v) => v.kind === 'CORPORATE' && v.plate_no.slice(-2) === tail)
-  return found.length === 1 ? found[0] : null
+/** 법인차량 목록 순서대로 N번째(1부터 시작) 차량 */
+export function vehicleByOrder(n: number, vehicles: Schemas['Vehicle'][]) {
+  if (!Number.isInteger(n) || n < 1) return null
+  const corporate = vehicles.filter((v) => v.kind === 'CORPORATE')
+  return corporate[n - 1] ?? null
 }
 
-export function suggest(row: ImportRow, rows: ImportRow[], vehicles: Schemas['Vehicle'][], open: Trip[]): { target: string; vehicleId: string } {
+export function suggest(
+  row: ImportRow,
+  rows: ImportRow[],
+  vehicles: Schemas['Vehicle'][],
+  open: Trip[],
+  remembered: RememberedTrips = {},
+): { target: string; vehicleId: string } {
   const none = { target: 'skip', vehicleId: '' }
   if (row.n == null || row.k == null) return none
-  const vehicle = vehicleByNumber(row.n, vehicles)
-  if (!vehicle) return none
-  if (row.k === 1) return rows.some((r) => r.n === row.n && r.k === 2) ? { target: 'new', vehicleId: vehicle.id } : none
+  const vehicle = vehicleByOrder(row.n, vehicles)
+  const vehicleId = vehicle?.id ?? ''
+  if (row.k === 1) return { target: 'new', vehicleId }
   const start = rows.find((r) => r.n === row.n && r.k === 1)
-  if (start) return { target: `row:${start.key}`, vehicleId: vehicle.id }
+  if (start) return { target: `row:${start.key}`, vehicleId }
+  const rememberedTripId = remembered[row.n]
+  if (rememberedTripId) {
+    const matched = open.find((t) => t.id === rememberedTripId)
+    if (matched) return { target: `trip:${matched.id}`, vehicleId: matched.vehicle.id }
+  }
+  if (!vehicle) return none
   const trip = open.filter((t) => t.vehicle.id === vehicle.id).sort((a, b) => b.started_at.localeCompare(a.started_at))[0]
   return trip ? { target: `trip:${trip.id}`, vehicleId: vehicle.id } : none
 }
 
-export function plans(rows: ImportRow[], vehicles: Schemas['Vehicle'][], open: Trip[], defaultEmployee: string) {
+export function plans(
+  rows: ImportRow[],
+  vehicles: Schemas['Vehicle'][],
+  open: Trip[],
+  defaultEmployee: string,
+  remembered: RememberedTrips = {},
+) {
   const map = new Map<string, Plan>()
   for (const row of rows) {
-    const s = suggest(row, rows, vehicles, open)
+    const s = suggest(row, rows, vehicles, open, remembered)
     map.set(row.key, { target: row.target ?? s.target, vehicleId: row.vehicleId ?? s.vehicleId, employeeId: row.employeeId ?? defaultEmployee })
   }
   return map

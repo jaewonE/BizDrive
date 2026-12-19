@@ -62,7 +62,25 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** @description ERP 프로젝트 검색. q가 2자 이상이면 ERP에서 찾아 최대 10건, 짧거나 없으면 최근 운행에 쓴 프로젝트를 최대 10건 준다. ERP가 멈추면 저장된 프로젝트에서 찾는다 */
         get: operations["listProjects"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/expense-categories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description ERP 비용 계정과 세부계정 */
+        get: operations["listExpenseCategories"];
         put?: never;
         post?: never;
         delete?: never;
@@ -611,6 +629,12 @@ export interface components {
             id: string;
             code: string;
             name: string;
+            /** @description ERP에서 완료된 프로젝트. 고를 수는 있다 */
+            completed: boolean;
+        };
+        ExpenseCategory: {
+            account: string;
+            sub_accounts: string[];
         };
         VehicleRef: {
             /** Format: uuid */
@@ -793,11 +817,15 @@ export interface components {
             reviewed_at: string | null;
         };
         Expense: {
+            /** @description ERP 비용 계정. 보내면 account_title은 서버가 정한다 */
+            account?: string | null;
+            /** @description account의 세부계정. account가 바뀌었는데 보내지 않으면 null이 된다 */
+            sub_account?: string | null;
             /**
-             * @default 여비교통비
+             * @description 엑셀 양식의 계정과목. 없으면 여비교통비
              * @enum {string}
              */
-            account_title: "복리후생비" | "여비교통비" | "통신비" | "소모품비" | "지급수수료" | "교육훈련비" | "기타";
+            account_title?: "복리후생비" | "여비교통비" | "통신비" | "소모품비" | "지급수수료" | "교육훈련비" | "기타";
             /** @enum {string|null} */
             work_type?: "외근" | "국내출장" | "해외출장" | "본사" | null;
             client_name?: string | null;
@@ -1096,6 +1124,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Project"][];
+                };
+            };
+        };
+    };
+    listExpenseCategories: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 목록 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpenseCategory"][];
                 };
             };
         };

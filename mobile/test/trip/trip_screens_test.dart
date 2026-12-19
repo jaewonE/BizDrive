@@ -302,5 +302,117 @@ void main() {
       }
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets('프로젝트 시트는 최근 사용, 2자 이상 300ms 검색, 완료 배지, 선택 유지·해제를 지원한다', (tester) async {
+      phone(tester);
+      backend.projects = [
+        {'id': 'p-1', 'code': 'PRJ-01', 'name': '테스트 프로젝트 A', 'completed': false},
+        {'id': 'p-2', 'code': 'PRJ-02', 'name': '완료 테스트 프로젝트 B', 'completed': true},
+      ];
+      final trip = backend.seedTrip('t-1', version: 2);
+      trip['project'] = {'id': 'p-old', 'code': 'PRJ-99', 'name': '기존 선택 프로젝트', 'completed': false};
+      await openDetail(tester, 't-1');
+
+      final projectField = find.widgetWithText(TextField, 'PRJ-99 기존 선택 프로젝트');
+      await tester.scrollUntilVisible(projectField, 300, scrollable: find.byType(Scrollable).first);
+      await tester.ensureVisible(projectField);
+      await settle(tester, 200);
+      await tester.tap(projectField);
+      await settle(tester, 400);
+
+      expect(backend.projectQueries, [null]);
+      expect(find.text('번호나 이름을 2자 이상 입력하세요'), findsWidgets);
+      expect(find.text('최근 사용'), findsOneWidget);
+      expect(find.text('현재 선택'), findsOneWidget);
+      expect(find.text('PRJ-99 기존 선택 프로젝트'), findsWidgets);
+      expect(find.text('완료'), findsOneWidget);
+
+      final searchField = find.descendant(of: find.byType(BottomSheet), matching: find.byType(TextField));
+      // 1자는 q 없이 유지
+      await tester.enterText(searchField, 'P');
+      await settle(tester, 500);
+      expect(backend.projectQueries, [null]);
+
+      // 2자 이상은 300ms 뒤 검색
+      await tester.enterText(searchField, '02');
+      await settle(tester, 200);
+      expect(backend.projectQueries, [null]);
+      await settle(tester, 300);
+      expect(backend.projectQueries, [null, '02']);
+      expect(find.text('PRJ-02 완료 테스트 프로젝트 B'), findsOneWidget);
+      expect(find.text('PRJ-01 테스트 프로젝트 A'), findsNothing);
+      // 이미 고른 프로젝트는 결과에 없어도 유지된다
+      expect(find.text('PRJ-99 기존 선택 프로젝트'), findsWidgets);
+
+      // 선택 해제
+      await tester.tap(find.text('프로젝트 없음'));
+      await settle(tester, 1200);
+      expect(backend.bodies['PATCH /v1/trips/t-1']!.single['project_id'], isNull);
+    });
+
+    testWidgets('개인차량 경비는 비용 계정 변경 시 세부계정을 비우고 없는 계정은 숨긴다', (tester) async {
+      phone(tester);
+      final trip = backend.seedTrip('t-1', vehicle: personalVehicleJson, status: 'COMPLETED', version: 4)
+        ..['ended_at'] = '2026-12-19T10:00:00+09:00'
+        ..['expense'] = {'account': null, 'sub_account': null, 'fuel_cost': null, 'toll': null};
+      backend.addPhoto(trip, 'DEPARTURE', {'id': 'ph-1'}, status: 'RECOGNIZED', km: 1000);
+      backend.addPhoto(trip, 'ARRIVAL', {'id': 'ph-2'}, status: 'RECOGNIZED', km: 1050);
+      await openDetail(tester, 't-1');
+      await tester.scrollUntilVisible(find.text('통행료'), 300, scrollable: find.byType(Scrollable).first);
+      await tester.ensureVisible(find.byKey(const ValueKey('expense-account-')));
+      await settle(tester, 200);
+
+      // 세부계정이 있는 계정 선택
+      await tester.tap(find.byKey(const ValueKey('expense-account-')));
+      await settle(tester, 300);
+      await tester.tap(find.text('여비교통비').last);
+      await settle(tester, 300);
+      expect(find.text('세부계정'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('expense-sub-여비교통비-')));
+      await settle(tester, 300);
+      await tester.tap(find.text('출장비').last);
+      await settle(tester, 1200);
+      expect(backend.bodies['PATCH /v1/trips/t-1/expense']!.last, {
+        'version': 4,
+        'account': '여비교통비',
+        'sub_account': '출장비',
+      });
+
+      // 세부계정이 없는 계정으로 변경하면 세부계정이 비워지고 칸이 숨겨진다
+      await tester.tap(find.byKey(const ValueKey('expense-account-여비교통비')));
+      await settle(tester, 300);
+      await tester.tap(find.text('소모품비').last);
+      await settle(tester, 1200);
+      expect(find.text('세부계정'), findsNothing);
+      expect(backend.bodies['PATCH /v1/trips/t-1/expense']!.last, {
+        'version': 5,
+        'account': '소모품비',
+        'sub_account': null,
+      });
+    });
+
+    testWidgets('비용 계정 목록 조회 실패 시에도 유류비·통행료는 저장된다', (tester) async {
+      phone(tester);
+      backend.expenseCategoriesError = {'code': 'ERP_DOWN', 'message': 'ERP 연결 실패'};
+      final trip = backend.seedTrip('t-1', vehicle: personalVehicleJson, status: 'COMPLETED', version: 3)
+        ..['ended_at'] = '2026-12-19T10:00:00+09:00';
+      backend.addPhoto(trip, 'DEPARTURE', {'id': 'ph-1'}, status: 'RECOGNIZED', km: 1000);
+      backend.addPhoto(trip, 'ARRIVAL', {'id': 'ph-2'}, status: 'RECOGNIZED', km: 1020);
+      await openDetail(tester, 't-1');
+      await tester.scrollUntilVisible(find.text('통행료'), 300, scrollable: find.byType(Scrollable).first);
+      expect(find.text('목록을 불러오지 못했습니다'), findsOneWidget);
+
+      final fields = find.byType(TextField);
+      final count = fields.evaluate().length;
+      await tester.enterText(fields.at(count - 2), '12000');
+      await tester.enterText(fields.at(count - 1), '2500');
+      await settle(tester, 1500);
+      expect(backend.bodies['PATCH /v1/trips/t-1/expense']!.single, {
+        'version': 3,
+        'fuel_cost': 12000,
+        'toll': 2500,
+      });
+    });
   });
 }

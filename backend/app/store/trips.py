@@ -1,3 +1,5 @@
+import re
+
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
@@ -5,6 +7,13 @@ from app.adapters import get_storage
 from app.domain.trips import MESSAGES, missing, validate
 from app.errors import ApiError, forbidden, not_found, version_conflict
 from app.store.audit import record
+
+EXCEL_ACCOUNT_TITLES = {"복리후생비", "여비교통비", "통신비", "소모품비", "지급수수료", "교육훈련비", "기타"}
+
+
+def derive_account_title(account: str) -> str:
+    stripped = re.sub(r"^\([^)]*\)\s*", "", account).strip()
+    return stripped if stripped in EXCEL_ACCOUNT_TITLES else "기타"
 
 
 def invalid():
@@ -270,10 +279,7 @@ def patch(c, tid, user, b):
     if "vehicle_id" in changes and changes["vehicle_id"] != t["vehicle_id"]:
         vehicle(c, b.vehicle_id, t["employee_id"])
         changes["reservation_id"] = None
-    if (
-        b.project_id
-        and not c.execute("SELECT 1 FROM project WHERE id=%s AND active", (b.project_id,)).fetchone()
-    ):
+    if b.project_id and not c.execute("SELECT 1 FROM project WHERE id=%s", (b.project_id,)).fetchone():
         raise invalid()
     for field in ("departure_odo_km", "arrival_odo_km"):
         if field in changes:
@@ -281,16 +287,61 @@ def patch(c, tid, user, b):
     change(c, t, user, "trip.update", changes)
 
 
-def expense(c, tid, user, b):
+def expense(c, tid, user, b, categories=None):
     t = lock(c, tid, user)
     writable(t, user, b.version)
     if not c.execute("SELECT 1 FROM vehicle WHERE id=%s AND kind='PERSONAL'", (t["vehicle_id"],)).fetchone():
         raise ApiError(422, "NOT_PERSONAL_VEHICLE", "개인차량만 경비를 입력할 수 있습니다")
     c.execute("INSERT INTO expense(trip_id) VALUES(%s) ON CONFLICT DO NOTHING", (tid,))
     old = c.execute("SELECT * FROM expense WHERE trip_id=%s", (tid,)).fetchone()
-    values = b.model_dump(exclude_unset=True, exclude={"version"})
+    raw = b.model_dump(exclude_unset=True, exclude={"version"})
+    account_sent = "account" in raw
+    sub_sent = "sub_account" in raw
+    values = {k: v for k, v in raw.items() if k not in ("account", "sub_account")}
+    cat_map = {cat.account: set(cat.sub_accounts) for cat in (categories or [])}
+    effective_account = raw["account"] if account_sent else old["erp_account"]
+    account_changed = account_sent and raw["account"] != old["erp_account"]
+
+    if account_sent:
+        if raw["account"] is not None:
+            if raw["account"] not in cat_map:
+                raise ApiError(422, "VALIDATION", "유효하지 않은 비용 계정입니다")
+            values["account_title"] = derive_account_title(raw["account"])
+        values["erp_account"] = raw["account"]
+        if account_changed and not sub_sent:
+            values["erp_sub_account"] = None
+    if sub_sent:
+        values["erp_sub_account"] = raw["sub_account"]
+
+    effective_sub = values["erp_sub_account"] if "erp_sub_account" in values else old["erp_sub_account"]
+    if (
+        effective_sub is not None
+        and (account_sent or sub_sent)
+        and (
+            effective_account is None
+            or effective_account not in cat_map
+            or effective_sub not in cat_map[effective_account]
+        )
+    ):
+        raise ApiError(422, "VALIDATION", "유효하지 않은 세부계정입니다")
+
     update_fields(c, "expense", "trip_id", tid, values)
-    change(c, t, user, "expense.update", before={k: old[k] for k in values}, after=values)
+
+    def audit_key(col: str) -> str:
+        if col == "erp_account":
+            return "account"
+        if col == "erp_sub_account":
+            return "sub_account"
+        return col
+
+    change(
+        c,
+        t,
+        user,
+        "expense.update",
+        before={audit_key(k): old[k] for k in values},
+        after={audit_key(k): v for k, v in values.items()},
+    )
 
 
 SUMMARY = """
@@ -300,8 +351,8 @@ t.review_status,t.version,t.reviewed_at,
 json_build_object('id',v.id,'kind',v.kind,'plate_no',v.plate_no,'model',v.model) vehicle,
 json_build_object('id',e.id,'name',e.name,'department',e.department) employee,
 CASE WHEN r.id IS NOT NULL THEN json_build_object('id',r.id,'name',r.name,'department',r.department) END reviewed_by,
-CASE WHEN p.id IS NOT NULL THEN json_build_object('id',p.id,'name',p.name,'code',p.code) END project,
-CASE WHEN v.kind='PERSONAL' THEN to_jsonb(x)-'trip_id' END expense,
+CASE WHEN p.id IS NOT NULL THEN json_build_object('id',p.id,'name',p.name,'code',p.code,'completed',NOT p.active) END project,
+CASE WHEN v.kind='PERSONAL' AND x.trip_id IS NOT NULL THEN (to_jsonb(x)-'trip_id'-'erp_account'-'erp_sub_account')||jsonb_build_object('account',x.erp_account,'sub_account',x.erp_sub_account) END expense,
 ARRAY(SELECT phase FROM odometer_photo WHERE trip_id=t.id AND is_current AND uploaded_at IS NULL ORDER BY created_at) pending_upload_phases,
 (SELECT json_agg(json_build_object('code',code,'severity',severity,'details',details) ORDER BY code)
  FROM validation_issue WHERE trip_id=t.id) issues

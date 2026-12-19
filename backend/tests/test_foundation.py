@@ -9,7 +9,7 @@ from app.adapters.rest.external import RestMasterData
 from app.config import Settings, get_settings
 from app.db import transaction
 from app.main import app
-from app.sync import import_corporate_vehicles, sync_people_and_projects
+from app.sync import import_corporate_vehicles, sync_employees
 
 
 def test_health():
@@ -18,19 +18,21 @@ def test_health():
 
 def test_external_rest_is_synced_and_vehicles_are_not_overwritten():
     source = RestMasterData(get_settings())
-    sync_people_and_projects(source)
-    sync_people_and_projects(source)
+    sync_employees(source)
+    sync_employees(source)
     import_corporate_vehicles(source)
     assert import_corporate_vehicles(source) == 0
     with transaction() as conn:
-        row = conn.execute("SELECT (SELECT count(*) FROM employee WHERE active) e, (SELECT count(*) FROM project) p, "
-                           "(SELECT count(*) FROM vehicle WHERE kind='CORPORATE') v").fetchone()
-    assert (row["e"], row["p"], row["v"]) == (10, 5, 15)
+        row = conn.execute(
+            "SELECT (SELECT count(*) FROM employee WHERE active AND employee_no IS NOT NULL) e, "
+            "(SELECT count(*) FROM vehicle WHERE kind='CORPORATE' AND plate_no LIKE '00가10%') v"
+        ).fetchone()
+    assert (row["e"], row["v"]) == (10, 15)
 
 
 def test_unreachable_external_api_raises():
     with pytest.raises(httpx.HTTPError):
-        RestMasterData(Settings(org_api_url="http://127.0.0.1:9")).employees()
+        RestMasterData(Settings(erp_api_url="http://127.0.0.1:9")).employees()
 
 
 def test_local_upload_rejects_wrong_bytes_and_overwrite():
