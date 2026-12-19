@@ -1,0 +1,33 @@
+# 비밀값, 운영진 자료
+.env
+.env.*
+!.env.example
+private/
+docs/0*.md
+docs/README.md
+*.xlsx
+*.pem
+*.jks
+key.properties
+# 생성물
+.DS_Store
+.local/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+node_modules/
+dist/
+build/
+.dart_tool/
+.aws-sam/
+img/
+eval/ground_truth.csv
+*.tsbuildinfo
+.idea/
+*.iml
+infra/*.outputs.json
+# 배포 중간 산출물(계정 번호 포함)
+infra/stack.*
+!infra/stack.py

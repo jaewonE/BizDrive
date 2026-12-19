@@ -1,0 +1,76 @@
+@import 'pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css';
+@import 'tailwindcss';
+
+/* docs/02-design-guide.md의 값. 이 표 밖의 색을 쓰지 않는다 */
+@theme {
+  --color-*: initial;
+  --color-white: #ffffff;
+  --color-brand: #003b90;
+  --color-brand-hover: #002b6b;
+  --color-accent: #2f6fe0;
+  --color-blue-100: #e1eafb;
+  --color-blue-200: #bfd3f6;
+  --color-blue-300: #6e96e3;
+  --color-page: #edf1f6;
+  --color-soft: #f5f8fe;
+  --color-title: #0b1f4d;
+  --color-body: #334155;
+  --color-muted: #526174;
+  --color-danger: #dc2626;
+  --color-danger-hover: #b91c1c;
+  --color-success-bg: #dcfce7;
+  --color-success-fg: #116530;
+  --color-info-bg: #dbeafe;
+  --color-info-fg: #003b90;
+  --color-warning-bg: #fef3c7;
+  --color-warning-fg: #8a4009;
+  --color-danger-bg: #fee2e2;
+  --color-danger-fg: #9f1239;
+  --color-row-head: rgba(239, 247, 255, 0.5);
+  --color-row-odd: rgba(255, 255, 255, 0.35);
+  --color-row-even: rgba(243, 249, 255, 0.45);
+  --color-row-hover: rgba(235, 246, 255, 0.6);
+  --color-row-selected: rgba(211, 232, 255, 0.7);
+
+  --font-sans: 'Pretendard Variable', Pretendard, 'Noto Sans KR', sans-serif;
+  --text-display: 30px;
+  --text-display--line-height: 38px;
+  --text-h2: 24px;
+  --text-h2--line-height: 32px;
+  --text-section: 20px;
+  --text-section--line-height: 28px;
+  --text-sub: 18px;
+  --text-sub--line-height: 26px;
+  --text-base: 18px;
+  --text-base--line-height: 28px;
+  --text-label: 16px;
+  --text-label--line-height: 24px;
+  --text-control: 14px;
+  --text-control--line-height: 20px;
+  --text-tab: 13px;
+  --text-tab--line-height: 18px;
+  --text-metric: 30px;
+  --text-metric--line-height: 36px;
+
+  --radius-card: 18px;
+  --radius-control: 12px;
+  --radius-tab: 9px;
+  --radius-pill: 999px;
+}
+
+@layer base {
+  body { @apply bg-page font-sans text-base text-body; }
+  h1, h2, h3 { @apply font-semibold text-title; letter-spacing: -0.02em; }
+  button { cursor: pointer; }
+  button:disabled { cursor: not-allowed; }
+  :focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(47, 111, 224, 0.3); }
+  button, a, input, select, textarea { transition: background-color 0.15s, border-color 0.15s, box-shadow 0.15s, color 0.15s; }
+}
+
+@utility glass {
+  background: rgba(255, 255, 255, 0.2);
+  backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.82);
+  border-radius: 18px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6), 0 9px 20px rgba(33, 102, 203, 0.12), 0 2px 4px rgba(76, 138, 219, 0.06);
+}
