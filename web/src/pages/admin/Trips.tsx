@@ -47,7 +47,10 @@ export default function Trips() {
   /** 필터를 바꾸면 1쪽으로 돌아간다. 빈 값은 주소에서 뺀다 */
   function set(changes: Record<string, string>, resetPage = true) {
     const next = new URLSearchParams(params)
-    for (const [key, value] of Object.entries(changes)) value ? next.set(key, value) : next.delete(key)
+    for (const [key, value] of Object.entries(changes)) {
+      if (value) next.set(key, value)
+      else next.delete(key)
+    }
     if (resetPage) next.delete('page')
     setParams(next, { replace: true })
   }

@@ -587,6 +587,11 @@ export interface components {
             role: components["schemas"]["Role"];
             /** Format: uuid */
             employee_id: string;
+            /**
+             * @description mcp면 변경 로그에 MCP로 남는다
+             * @enum {string}
+             */
+            client?: "app" | "mcp";
         };
         Session: {
             token: string;

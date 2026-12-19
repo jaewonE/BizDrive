@@ -35,10 +35,10 @@ export function ReservationList({ admin, meId, onOpen, onEdit }: {
         <Table<Reservation> rows={query.data.filter((r) => r.status === 'CONFIRMED')} rowKey={(r) => r.id} empty={admin ? '이 기간의 예약이 없습니다' : '앞으로 예정된 내 예약이 없습니다'}
           onRowClick={(r) => onOpen(r, false)}
           columns={[
-            { key: 'vehicle', header: '차량', render: (r) => vehicleLabel(r.vehicle) },
-            { key: 'who', header: '예약자', render: (r) => r.employee.name },
-            { key: 'start', header: '시작', render: (r) => stamp(r.starts_at) },
-            { key: 'end', header: '종료', render: (r) => stamp(r.ends_at) },
+            { key: 'vehicle', header: '차량', render: (r) => <span className="whitespace-nowrap">{vehicleLabel(r.vehicle)}</span> },
+            { key: 'who', header: '예약자', render: (r) => <span className="whitespace-nowrap">{r.employee.name}</span> },
+            { key: 'start', header: '시작', render: (r) => <span className="whitespace-nowrap">{stamp(r.starts_at)}</span> },
+            { key: 'end', header: '종료', render: (r) => <span className="whitespace-nowrap">{stamp(r.ends_at)}</span> },
             { key: 'purpose', header: '목적', render: (r) => r.purpose || '-' },
             { key: 'status', header: '상태', render: () => <Badge tone="success">예약</Badge> },
             { key: 'actions', header: '', render: (r) => (

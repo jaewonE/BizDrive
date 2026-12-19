@@ -1,5 +1,6 @@
 import hashlib
 import json
+import logging
 from urllib.parse import unquote_plus
 
 from app.adapters import get_storage
@@ -25,7 +26,8 @@ def run(jid, dlq):
             from app.analysis.receipt import analyze_receipt
 
             result = analyze_receipt(data, ctx)
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 - 판독 실패는 직접 입력으로 이어진다
+        logging.getLogger(__name__).error("판독 실패 %s %s", jid, type(exc).__name__)
         result = None
     jobs.complete_job(jid, job["run_token"], result)
 

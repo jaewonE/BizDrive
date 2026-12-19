@@ -149,7 +149,7 @@ def upload(row):
     if (
         not row["object_key"]
         or row["uploaded_at"]
-        or get_storage().head(row["object_key"]) == row["size_bytes"]
+        or (not row.get("fresh") and get_storage().head(row["object_key"]) == row["size_bytes"])
     ):
         return None
     return get_storage().presign_put(row["object_key"], row["content_type"], row["size_bytes"], row["sha256"])
@@ -171,7 +171,7 @@ def existing(c, tid, phase, p):
 def insert_photo(c, tid, phase, p):
     row = c.execute(
         """INSERT INTO odometer_photo(id,trip_id,phase,object_key,content_type,size_bytes,sha256)
-    VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING *""",
+    VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING *,true AS fresh""",
         (p.id, tid, phase, key_for(p), p.content_type, p.size, p.sha256),
     ).fetchone()
     if not row:

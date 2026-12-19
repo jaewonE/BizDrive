@@ -1,4 +1,3 @@
-import { useEffect, useRef } from 'react'
 import { Empty } from '../../ui'
 import { vehicleLabel, type Reservation, type VehicleRef } from './queries'
 import { HOUR_PX, SLOT_MINUTES, minutesFrom, stamp, timeOf } from './time'
@@ -18,12 +17,9 @@ export function Timetable({ day, vehicles, reservations, meId, onEmpty, onOpen }
   onEmpty: (vehicle: VehicleRef, minutes: number) => void
   onOpen: (reservation: Reservation) => void
 }) {
-  const scroller = useRef<HTMLDivElement>(null)
-  useEffect(() => { if (scroller.current) scroller.current.scrollLeft = 7 * HOUR_PX }, [day])
-
   if (vehicles.length === 0) return <Empty>등록된 법인차량이 없습니다</Empty>
   return (
-    <div ref={scroller} className="overflow-x-auto">
+    <div key={day} ref={(el) => { if (el) el.scrollLeft = 7 * HOUR_PX }} className="overflow-x-auto">
       <div style={{ width: `max(100%, calc(10rem + ${24 * HOUR_PX}px))` }}>
         <div className="flex border-b border-blue-200 bg-row-head text-control font-semibold text-title">
           <div className={LABEL}>차량</div>

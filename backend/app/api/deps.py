@@ -30,9 +30,10 @@ class User:
         return "MCP" if self.via_mcp else self.role
 
 
-def issue_token(employee_id: UUID, role: Role) -> tuple[str, datetime]:
+def issue_token(employee_id: UUID, role: Role, *, via_mcp: bool = False) -> tuple[str, datetime]:
     expires = datetime.now(UTC) + TOKEN_TTL
-    token = jwt.encode({"sub": str(employee_id), "role": role, "exp": expires}, get_settings().jwt_secret, "HS256")
+    claims = {"sub": str(employee_id), "role": role, "exp": expires, "via": "mcp" if via_mcp else "app"}
+    token = jwt.encode(claims, get_settings().jwt_secret, "HS256")
     return token, expires
 
 

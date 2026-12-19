@@ -456,7 +456,7 @@ components:
     AnalysisStatus: { type: string, enum: [AWAITING_UPLOAD, QUEUED, ANALYZING, RECOGNIZED, NEEDS_CHECK] }
     CardType: { type: string, enum: [CORPORATE, PERSONAL] }
     MaintenanceKind: { type: string, enum: [ENGINE_OIL, TIRE] }
-    SessionCreate: { type: object, required: [role, employee_id], properties: { role: { $ref: '#/components/schemas/Role' }, employee_id: { type: string, format: uuid } } }
+    SessionCreate: { type: object, required: [role, employee_id], properties: { role: { $ref: '#/components/schemas/Role' }, employee_id: { type: string, format: uuid }, client: { type: string, enum: [app, mcp], description: mcp면 변경 로그에 MCP로 남는다 } } }
     Session: { type: object, required: [token, expires_at, role, employee], properties: { token: { type: string }, expires_at: { type: string, format: date-time }, role: { $ref: '#/components/schemas/Role' }, employee: { $ref: '#/components/schemas/Employee' } } }
     Employee: { type: object, required: [id, name, department], properties: { id: { type: string, format: uuid }, name: { type: string }, department: { type: string } } }
     Project: { type: object, required: [id, code, name], properties: { id: { type: string, format: uuid }, code: { type: string }, name: { type: string } } }

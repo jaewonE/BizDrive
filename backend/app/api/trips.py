@@ -97,7 +97,7 @@ def list_trips(
     vehicle_kind: Literal["PERSONAL", "CORPORATE"] | None = None,
     vehicle_id: UUID | None = None,
     employee_id: UUID | None = None,
-    start: date | None = Query(None, alias="from"),
+    start: Annotated[date | None, Query(alias="from")] = None,
     to: date | None = None,
     status: Literal["IN_PROGRESS", "COMPLETED", "CANCELLED"] | None = None,
     review_status: Literal["UNCONFIRMED", "CONFIRMED"] | None = None,
@@ -129,7 +129,7 @@ def list_trips(
 def get_trip(trip_id: UUID, user: CurrentUser):
     with transaction() as c:
         trips.lock(c, trip_id, user)
-        ids = jobs.recover(c, [trip_id])
+        ids = jobs.recover_uploads(c, trip_id) + jobs.recover(c, [trip_id])
         result = trips.detail(c, trip_id)
     send(ids)
     return result

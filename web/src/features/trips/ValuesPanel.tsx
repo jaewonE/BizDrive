@@ -27,10 +27,6 @@ function serverDraft(trip: TripDetail): Draft {
   }
 }
 
-function AiCell({ ai, final }: { ai: number | null; final: number | null }) {
-  return <span className="tabular-nums">{ai == null ? '-' : `${formatNumber(ai)} km`}{(ai ?? null) !== (final ?? null) && final != null ? '' : ''}</span>
-}
-
 export function ValuesPanel({ trip, report, onDirty }: { trip: TripDetail; report: (e: unknown) => void; onDirty: (dirty: boolean) => void }) {
   const qc = useQueryClient()
   const projects = useProjects()
@@ -64,16 +60,15 @@ export function ValuesPanel({ trip, report, onDirty }: { trip: TripDetail; repor
       if ('waypoints' in d) tripBody.waypoints = d.waypoints.split(',').map((s) => s.trim()).filter(Boolean)
       if ('project' in d) tripBody.project_id = d.project || null
       if ('doc' in d) tripBody.document_no = d.doc || null
-      const expense: Partial<Schemas['Expense']> = {}
+      const expense: Schemas['Expense'] & { account_title: NonNullable<Schemas['Expense']['account_title']> } = { account_title: (d.account_title ?? base.account_title) as NonNullable<Schemas['Expense']['account_title']> }
       for (const [k] of MONEY) if (k in d) expense[k] = toNumber(d[k])
       if ('note' in d) expense.note = d.note || null
       if ('client_name' in d) expense.client_name = d.client_name || null
       if ('work_type' in d) expense.work_type = (d.work_type || null) as Schemas['Expense']['work_type']
-      if ('account_title' in d) expense.account_title = d.account_title as Schemas['Expense']['account_title']
 
       let version = trip.version
       if (Object.keys(tripBody).length > 0) version = (await unwrap(api.PATCH('/v1/trips/{trip_id}', { params: { path: { trip_id: trip.id } }, body: { version, ...tripBody } }))).version
-      if (Object.keys(expense).length > 0) await unwrap(api.PATCH('/v1/trips/{trip_id}/expense', { params: { path: { trip_id: trip.id } }, body: { version, ...expense } }))
+      if (Object.keys(expense).length > 1 || 'account_title' in d) await unwrap(api.PATCH('/v1/trips/{trip_id}/expense', { params: { path: { trip_id: trip.id } }, body: { version, ...expense } }))
     },
     onSuccess: () => { setDraft({}); setSaved(true); refresh() },
     onError: (e) => { refresh(); report(e) },
@@ -87,7 +82,7 @@ export function ValuesPanel({ trip, report, onDirty }: { trip: TripDetail; repor
     return (
       <>
         <div className="self-center text-label font-medium text-title">{label}</div>
-        <div className="self-center tabular-nums text-label"><AiCell ai={ai} final={serverFinal} /></div>
+        <div className="self-center text-label tabular-nums">{ai == null ? '-' : `${formatNumber(ai)} km`}</div>
         <div className={`flex flex-col gap-1 rounded-control p-1 ${differs && serverFinal != null ? 'bg-warning-bg' : ''}`}>
           <div className="flex items-center gap-2">
             <Input aria-label={`${label} 최종값`} inputMode="numeric" className="tabular-nums" disabled={disabled} placeholder="-" value={value(key)} onChange={(e) => edit(key, digits(e.target.value))} />

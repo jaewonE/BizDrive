@@ -9,7 +9,7 @@
     "lint": "oxlint",
     "preview": "vite preview",
     "test": "vitest run",
-    "api": "npx -y -p typescript@5 -p openapi-typescript@7 openapi-typescript ../contracts/openapi.yaml -o src/api/schema.ts"
+    "api": "npm --prefix tools/api-types ci && npm --prefix tools/api-types run generate"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.108.9",

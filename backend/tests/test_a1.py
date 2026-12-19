@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.adapters import get_storage
-from app.adapters.local.queue import sqs_event
+from app.adapters.local.queue import dispatch, sqs_event
 from app.api.deps import issue_token
 from app.config import get_settings
 from app.contracts import Attempt, OdometerResult, ReceiptResult
@@ -23,7 +23,10 @@ END = "2026-12-19T00:02:00+09:00"
 
 def photo(data=b"start"):
     return {
-        "id": str(uuid4()), "content_type": "image/jpeg", "size": len(data), "sha256": hashlib.sha256(data).hexdigest()
+        "id": str(uuid4()),
+        "content_type": "image/jpeg",
+        "size": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
     }
 
 
@@ -329,3 +332,105 @@ def test_concurrent_and_recovery(env):
         handler(sqs_event(env.events.pop()))
         assert not jobs.complete_job(jid, claims[0]["run_token"], result(42))
         assert f("GET", env.path)["departure_odo_km"] == 30357
+
+
+def test_head_and_pending(env):
+    f, u, path = env.call, env.put, env.path
+    s = f("POST", "/trips", 201, **env.body)
+    a = f("POST", path + "/arrival", version=1, photo=photo(b"end"), ended_at=END)
+    f("PATCH", path, version=2, departure_odo_km=100, arrival_odo_km=101)
+    assert f("POST", path + "/review", 422, "ADMIN", version=3, action="CONFIRM")["details"]["reasons"]
+    u(s, run=False)
+    u(a, b"end", run=False)
+    t = f("POST", path + "/review", 200, "ADMIN", version=3, action="CONFIRM")
+    assert t["pending_upload_phases"] == [] and not t["issues"]
+    for event in env.events:
+        handler(sqs_event(event))
+    t = f("GET", path)
+    assert t["distance_km"] == 1 and t["review_status"] == "CONFIRMED" and t["version"] == 4
+    assert codes(t) == {"AI_CORRECTED"}
+    assert (
+        f("POST", path + "/review", 200, "ADMIN", version=4, action="REOPEN")["review_status"]
+        == "UNCONFIRMED"
+    )
+
+
+def test_related_warnings(env):
+    f, path = env.call, env.path
+    f("POST", "/trips", 201, **env.body)
+    second = f("POST", "/trips", 201, id=str(uuid4()), vehicle_id=env.v, started_at=END, photo=photo())[
+        "trip"
+    ]
+    url = "/trips/" + second["id"]
+    assert codes(second) == {"OPEN_TRIP_EXISTS", "PHOTO_DUPLICATE"}
+    f("PATCH", url, version=1, departure_odo_km=100)
+    f("POST", path + "/arrival", version=1, photo=photo(b"end"), ended_at=END)
+    f("PATCH", path, version=2, departure_odo_km=99, arrival_odo_km=101)
+    assert codes(f("GET", url)) == {"ODO_GAP", "PHOTO_DUPLICATE"}
+    f("PATCH", path, version=3, arrival_odo_km=100)
+    assert codes(f("GET", url)) == {"PHOTO_DUPLICATE"}
+    f("POST", url + "/arrival", version=2, photo=photo(b"end"), ended_at=START)
+    t = f("PATCH", url, version=3, departure_odo_km=99, arrival_odo_km=100)
+    assert {"TRIP_DUPLICATE", "TIME_REVERSED"} <= codes(t)
+    assert "DISTANCE_EXCEEDED" in codes(f("PATCH", url, version=4, arrival_odo_km=1200))
+    assert "ZERO_DISTANCE" in codes(f("PATCH", url, version=5, arrival_odo_km=99))
+    f("DELETE", url + "?version=6", 204)
+    assert not codes(f("GET", path))
+
+
+def test_expired_dlq(env):
+    f = env.call
+    env.put(f("POST", "/trips", 201, **env.body), run=False)
+    j = claim_photo(env.body["photo"]["id"])
+    with transaction() as c:
+        c.execute("UPDATE analysis_job SET lease_until=now()-interval '1 second'")
+    handler(sqs_event({"job_id": str(j["id"])}, "bizdrive-dlq"))
+    assert not jobs.complete_job(j["id"], j["run_token"], result(20000))
+    t = f("GET", env.path)
+    assert t["photos"][0]["check_reason"] == "SYSTEM_ERROR" and "READING_FAILED" in codes(t)
+
+
+def test_concurrent_edit(env):
+    env.call("POST", "/trips", 201, **env.body)
+    token = issue_token(env.a, "EMPLOYEE")[0]
+
+    def update(km):
+        return (
+            TestClient(app)
+            .patch(
+                "/v1" + env.path,
+                headers={"Authorization": f"Bearer {token}"},
+                json={"version": 1, "departure_odo_km": km},
+            )
+            .status_code
+        )
+
+    with ThreadPoolExecutor(8) as pool:
+        assert sorted(pool.map(update, range(1, 9))) == [200] + [409] * 7
+    assert env.call("GET", env.path)["version"] == 2
+
+
+def test_local_thread(env, monkeypatch):
+    import time
+
+    monkeypatch.setattr("app.api.local_storage.dispatch", dispatch)
+    s = env.call("POST", "/trips", 201, **env.body)
+    u = s["upload"]
+    assert TestClient(app).put(u["url"], headers=u["headers"], content=b"start").status_code == 200
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        t = env.call("GET", env.path)
+        if t["departure_odo_km"] == 30357:
+            return
+        time.sleep(0.05)
+    pytest.fail("로컬 판독 시간 초과")
+
+
+def test_lost_event(env):
+    f = env.call
+    env.put(f("POST", "/trips", 201, **env.body), run=False)
+    with transaction() as c:
+        c.execute("UPDATE odometer_photo SET created_at=now()-interval '2 minutes'")
+    assert not f("GET", env.path)["pending_upload_phases"]
+    handler(sqs_event(env.events.pop()))
+    assert f("GET", env.path)["departure_odo_km"] == 30357

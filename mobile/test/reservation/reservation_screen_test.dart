@@ -145,7 +145,10 @@ void main() {
     expect(find.text('00가1002 · 아이오닉 5'), findsOneWidget);
 
     // 빈 차량 탭 -> 바로 v-b로 예약 요청 전송
-    await tester.tap(find.widgetWithText(FilledButton, '00가1002 · 아이오닉 5'));
+    final availableBtn = find.widgetWithText(FilledButton, '00가1002 · 아이오닉 5');
+    await tester.ensureVisible(availableBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(availableBtn);
     await tester.pumpAndSettle();
 
     expect(postedBodies.length, 2);
@@ -242,7 +245,10 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.enterText(find.byType(TextField), '외근');
-    await tester.tap(find.text('예약 변경'));
+    final saveBtn = find.widgetWithText(FilledButton, '예약 변경');
+    await tester.ensureVisible(saveBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(saveBtn);
     await tester.pumpAndSettle();
     expect(patchBody?['version'], 3);
     expect(patchBody?['purpose'], '외근');
@@ -250,7 +256,10 @@ void main() {
     // 다시 열고 취소
     await tester.tap(find.text('내 예약'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('예약 취소'));
+    final cancelBtn = find.widgetWithText(FilledButton, '예약 취소');
+    await tester.ensureVisible(cancelBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(cancelBtn);
     await tester.pumpAndSettle();
     await tester.tap(find.text('취소하기'));
     await tester.pumpAndSettle();

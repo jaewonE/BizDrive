@@ -43,7 +43,7 @@ export default function Landing() {
     <main className="mx-auto flex min-h-screen max-w-xl flex-col justify-center px-4 py-8 sm:px-6">
       <section className="glass flex flex-col gap-5 p-6">
         <header className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="text-page">BizDrive</h1>
+          <h1 className="text-display">BizDrive</h1>
           <Connection />
         </header>
         <Tabs label="역할" value={role} onChange={setRole} options={[{ value: 'EMPLOYEE', label: '일반 사원' }, { value: 'ADMIN', label: '관리자' }]} />

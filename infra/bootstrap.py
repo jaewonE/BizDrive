@@ -43,11 +43,14 @@ with connect("bizdrive") as c, c.transaction():
         GRANT USAGE ON SCHEMA public TO bizdrive_app;
         GRANT SELECT ON ALL TABLES IN SCHEMA public TO bizdrive_app;
         GRANT INSERT, UPDATE ON employee, project, vehicle, reservation, trip, odometer_photo,
-          expense, refuel, corporate_card, analysis_job, validation_issue, maintenance_item,
-          maintenance_record, daily_usage TO bizdrive_app;
-        GRANT INSERT ON audit_log, analysis_attempt TO bizdrive_app;
+          expense, refuel, analysis_job, validation_issue, maintenance_item,
+          daily_usage TO bizdrive_app;
+        GRANT INSERT ON audit_log, analysis_attempt, maintenance_record TO bizdrive_app;
         GRANT INSERT, UPDATE ON app_setting TO bizdrive_app;
-        GRANT DELETE ON validation_issue, refuel, vehicle TO bizdrive_app;
+        REVOKE DELETE ON refuel FROM bizdrive_app;
+        REVOKE INSERT, UPDATE ON corporate_card FROM bizdrive_app;
+        REVOKE UPDATE ON maintenance_record FROM bizdrive_app;
+        GRANT DELETE ON validation_issue, vehicle TO bizdrive_app;
     """)
 with connect("bizdrive", "bizdrive_app") as c:
     c.execute("SELECT 1 FROM app_setting")

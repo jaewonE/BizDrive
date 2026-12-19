@@ -26,7 +26,7 @@ for prefix in ["originals", "receipts"]:
     )
     print(prefix, "cors", preflight.status_code)
     assert preflight.status_code == 200
-    for payload, expected in [(body.upper(), 400), (body, 200), (body, 412)]:
+    for payload, expected in [(body[:-1], 403), (body.upper(), 400), (body, 200), (body, 412)]:
         status = httpx.put(put.url, headers=put.headers, content=payload).status_code
         print(prefix, "put", status)
         assert status == expected

@@ -83,6 +83,8 @@ def claim(job_id, dlq=False):
         job = c.execute(TARGET, (job_id,)).fetchone()
         if not job:
             return None
+        if dlq:
+            trips.lock(c, job["trip_id"])
         token = c.execute(
             """UPDATE analysis_job SET status='RUNNING',run_token=gen_random_uuid(),
         lease_until=now()+interval '90 seconds' WHERE id=%s AND (status='QUEUED' OR
@@ -214,3 +216,23 @@ def recover(c, ids):
             (jobs,),
         )
     return jobs
+
+
+def recover_uploads(c, tid):
+    from app.adapters import get_storage
+
+    pending = c.execute(
+        """
+    SELECT object_key,size_bytes FROM odometer_photo WHERE trip_id=%s AND is_current
+      AND uploaded_at IS NULL AND created_at<now()-interval '60 seconds'
+    UNION ALL
+    SELECT object_key,size_bytes FROM refuel WHERE trip_id=%s AND deleted_at IS NULL
+      AND object_key IS NOT NULL AND uploaded_at IS NULL AND created_at<now()-interval '60 seconds'
+    """,
+        (tid, tid),
+    ).fetchall()
+    return [
+        uploaded(c, p["object_key"])
+        for p in pending
+        if get_storage().head(p["object_key"]) == p["size_bytes"]
+    ]
