@@ -101,7 +101,10 @@ class PageBody extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final list = ListView(padding: const EdgeInsets.all(pagePadding), children: children);
+    final list = ListView(
+      // 내용이 짧아도 당겨서 새로 고칠 수 있게 한다
+      physics: onRefresh == null ? null : const AlwaysScrollableScrollPhysics(),
+      padding: const EdgeInsets.all(pagePadding), children: children);
     final content = onRefresh == null ? list : RefreshIndicator(onRefresh: onRefresh!, child: list);
     return SafeArea(child: Center(child: ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: contentMaxWidth),

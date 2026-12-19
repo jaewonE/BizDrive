@@ -1,9 +1,698 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
-class TripDetailScreen extends StatelessWidget {
+import '../../core/api.dart';
+import '../../core/format.dart';
+import '../../core/models.dart';
+import '../../core/session.dart';
+import '../../core/theme.dart';
+import '../../core/widgets.dart';
+import 'outbox.dart';
+import 'outbox_widgets.dart';
+import 'refuel_section.dart';
+import 'trip_support.dart';
+
+const _departure = 'DEPARTURE', _arrival = 'ARRIVAL';
+
+class TripDetailScreen extends ConsumerStatefulWidget {
   const TripDetailScreen({super.key, required this.tripId});
   final String tripId;
 
   @override
-  Widget build(BuildContext context) => Scaffold(appBar: AppBar(title: const Text('운행 정보')));
+  ConsumerState<TripDetailScreen> createState() => _TripDetailScreenState();
+}
+
+class _TripDetailScreenState extends ConsumerState<TripDetailScreen> with WidgetsBindingObserver {
+  final _origin = TextEditingController();
+  final _destination = TextEditingController();
+  final _document = TextEditingController();
+  final _projectText = TextEditingController();
+  final _departureOdo = TextEditingController();
+  final _arrivalOdo = TextEditingController();
+  final _fuel = TextEditingController();
+  final _toll = TextEditingController();
+  final _waypoints = <TextEditingController>[];
+  final _dirty = <String>{};
+
+  late final OutboxController _outbox;
+  Trip? _trip;
+  Object? _error;
+  bool _loaded = false;
+  Project? _project;
+  bool _editDeparture = false, _editArrival = false;
+  bool _originDefaulted = false, _pollStopped = false;
+  Duration _pollElapsed = Duration.zero;
+  Timer? _poll, _save;
+
+  String get _id => widget.tripId;
+
+  @override
+  void initState() {
+    super.initState();
+    _outbox = ref.read(outboxProvider.notifier);
+    WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _outbox.drain();
+      _load();
+    });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _poll?.cancel();
+    _save?.cancel();
+    if (_dirty.isNotEmpty) unawaited(_flush());
+    unawaited(_outbox.drain());
+    for (final c in [_origin, _destination, _document, _projectText, _departureOdo, _arrivalOdo, _fuel, _toll, ..._waypoints]) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _outbox.drain();
+      _load(silent: true);
+    }
+  }
+
+  // ───────── 값 ─────────
+
+  OutboxData get _queue => ref.read(outboxProvider);
+  OutboxItem? get _startItem => _queue.forTrip(_id).where((i) => i.kind == OutboxKind.start).firstOrNull;
+  Vehicle? get _vehicle => _trip?.vehicle ?? (_startItem == null ? null : Vehicle.fromJson(_startItem!.data['vehicle'] as Json));
+  bool get _personal => _vehicle?.isPersonal ?? false;
+  bool get _readOnly => _trip?.confirmed ?? false;
+  int? get _version => _trip?.version;
+
+  bool get _arrivalRegistered =>
+      _trip?.photo(_arrival) != null || _queue.photoItem(_id, _arrival) != null || (_trip != null && !_trip!.inProgress);
+
+  Map<String, dynamic> get _pending => _queue.pendingFields(_id) ?? const {};
+  Map<String, dynamic> get _pendingExpense => _queue.pendingExpense(_id) ?? const {};
+
+  int? _odo(String key) {
+    final controller = key == 'departure_odo_km' ? _departureOdo : _arrivalOdo;
+    if (_dirty.contains(key)) return int.tryParse(controller.text);
+    if (_pending.containsKey(key)) return _pending[key] as int?;
+    return key == 'departure_odo_km' ? _trip?.departureOdoKm : _trip?.arrivalOdoKm;
+  }
+
+  DateTime? _time(String key) {
+    final pending = _pending[key];
+    if (pending != null) return DateTime.parse(pending as String).toLocal();
+    if (key == 'started_at') {
+      final local = _startItem?.data['started_at'] as String?;
+      return _trip?.startedAt ?? (local == null ? null : DateTime.parse(local).toLocal());
+    }
+    final queued = _queue.forTrip(_id).where((i) => i.kind == OutboxKind.finish).firstOrNull?.data['ended_at'] as String?;
+    return _trip?.endedAt ?? (queued == null ? null : DateTime.parse(queued).toLocal());
+  }
+
+  /// 서버 값 위에 아직 보내지 않은 입력을 얹어 칸을 채운다. 사용자가 고치는 중인 칸은 건드리지 않는다.
+  void _sync() {
+    final trip = _trip;
+    void text(String key, TextEditingController c, String? server) {
+      if (_dirty.contains(key)) return;
+      final value = _pending.containsKey(key) ? _pending[key] as String? : server;
+      if (c.text != (value ?? '')) c.text = value ?? '';
+    }
+
+    text('origin', _origin, trip?.origin);
+    text('destination', _destination, trip?.destination);
+    text('document_no', _document, trip?.documentNo);
+    if (!_dirty.contains('waypoints')) {
+      final value = _pending.containsKey('waypoints') ? (_pending['waypoints'] as List).cast<String>() : trip?.waypoints ?? const <String>[];
+      while (_waypoints.length > value.length) {
+        _waypoints.removeLast().dispose();
+      }
+      while (_waypoints.length < value.length) {
+        _waypoints.add(TextEditingController());
+      }
+      for (var i = 0; i < value.length; i++) {
+        if (_waypoints[i].text != value[i]) _waypoints[i].text = value[i];
+      }
+    }
+    if (!_dirty.contains('project_id')) {
+      if (_pending.containsKey('project_id')) {
+        final snapshot = _queue.forTrip(_id).where((i) => i.kind == OutboxKind.update && i.data['project'] != null).lastOrNull?.data['project'];
+        _project = snapshot == null || _pending['project_id'] == null ? null : Project.fromJson(snapshot as Json);
+      } else {
+        _project = trip?.project;
+      }
+      _projectText.text = _project == null ? '' : '${_project!.code} ${_project!.name}';
+    }
+    for (final key in ['departure_odo_km', 'arrival_odo_km']) {
+      if (_dirty.contains(key)) continue;
+      final c = key == 'departure_odo_km' ? _departureOdo : _arrivalOdo;
+      final value = _odo(key);
+      if (c.text != (value?.toString() ?? '')) c.text = value?.toString() ?? '';
+    }
+    for (final key in ['fuel_cost', 'toll']) {
+      if (_dirty.contains(key)) continue;
+      final c = key == 'fuel_cost' ? _fuel : _toll;
+      final value = _pendingExpense.containsKey(key) ? _pendingExpense[key] : trip?.expense?[key];
+      if (c.text != (value?.toString() ?? '')) c.text = value?.toString() ?? '';
+    }
+  }
+
+  // ───────── 불러오기와 판독 조회 ─────────
+
+  Future<void> _load({bool silent = false}) async {
+    try {
+      final trip = Trip.fromJson(await ref.read(apiProvider).get('/v1/trips/$_id') as Json);
+      if (!mounted) return;
+      setState(() {
+        _trip = trip;
+        _error = null;
+        _loaded = true;
+        _sync();
+      });
+      unawaited(_fillOrigin());
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      // 서버에 아직 닿지 못한 운행은 기기에 저장된 내용으로 보여 준다.
+      setState(() {
+        _loaded = true;
+        if (!silent && !(e.status == 404 && _startItem != null)) _error = e;
+        _sync();
+      });
+      unawaited(_fillOrigin());
+    } on OfflineException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loaded = true;
+        if (!silent) _error = e;
+        _sync();
+      });
+      unawaited(_fillOrigin());
+    }
+    _schedulePoll();
+  }
+
+  /// 출발지 기본값은 직전 운행의 목적지다. 한 번만 채우고 입력으로 취급해 자동 저장한다.
+  Future<void> _fillOrigin() async {
+    if (_originDefaulted || _readOnly) return;
+    if ((_trip?.origin ?? '').isNotEmpty || _pending.containsKey('origin') || _dirty.contains('origin')) {
+      _originDefaulted = true;
+      return;
+    }
+    _originDefaulted = true;
+    final last = await ref.read(lastDestinationProvider(_id).future);
+    if (!mounted || last == null || _origin.text.isNotEmpty || _dirty.contains('origin')) return;
+    _origin.text = last;
+    _changed('origin');
+  }
+
+  bool get _needsPoll {
+    final trip = _trip;
+    if (trip == null) return false;
+    for (final phase in [_departure, _arrival]) {
+      final p = trip.photo(phase);
+      final km = phase == _departure ? trip.departureOdoKm : trip.arrivalOdoKm;
+      if (p != null && km == null && (p.isReading || p.status == 'AWAITING_UPLOAD')) return true;
+    }
+    return false;
+  }
+
+  /// 처음 10초는 1초, 60초까지는 3초 간격. 그 뒤에는 멈추고 당겨서 새로 고친다.
+  void _schedulePoll() {
+    _poll?.cancel();
+    if (!mounted || !_needsPoll) {
+      if (_pollStopped && mounted) setState(() => _pollStopped = false);
+      return;
+    }
+    if (_pollElapsed >= const Duration(seconds: 60)) {
+      if (!_pollStopped && mounted) setState(() => _pollStopped = true);
+      return;
+    }
+    final delay = _pollElapsed < const Duration(seconds: 10) ? const Duration(seconds: 1) : const Duration(seconds: 3);
+    _poll = Timer(delay, () {
+      _pollElapsed += delay;
+      _load(silent: true);
+    });
+  }
+
+  Future<void> _refresh() async {
+    _pollElapsed = Duration.zero;
+    setState(() => _pollStopped = false);
+    _outbox.drain();
+    await _load();
+  }
+
+  // ───────── 입력과 자동 저장 ─────────
+
+  void _changed(String key) {
+    _dirty.add(key);
+    _save?.cancel();
+    _save = Timer(const Duration(milliseconds: 800), () => unawaited(_flush()));
+    if (mounted) setState(() {});
+  }
+
+  Object? _value(String key) => switch (key) {
+    'origin' => _blankToNull(_origin.text),
+    'destination' => _blankToNull(_destination.text),
+    'document_no' => _blankToNull(_document.text),
+    'waypoints' => [for (final c in _waypoints) if (c.text.trim().isNotEmpty) c.text.trim()],
+    'project_id' => _project?.id,
+    'departure_odo_km' => _intOrNull(_departureOdo.text, 1),
+    'arrival_odo_km' => _intOrNull(_arrivalOdo.text, 1),
+    'fuel_cost' => _intOrNull(_fuel.text, 0),
+    'toll' => _intOrNull(_toll.text, 0),
+    _ => null,
+  };
+
+  static String? _blankToNull(String text) => text.trim().isEmpty ? null : text.trim();
+  static const _invalid = Object();
+
+  /// 비어 있으면 null(비움), 숫자가 아니거나 최솟값보다 작으면 보내지 않는다.
+  Object? _intOrNull(String text, int min) {
+    if (text.trim().isEmpty) return null;
+    final value = int.tryParse(text.trim());
+    return value == null || value < min ? _invalid : value;
+  }
+
+  Future<void> _flush() async {
+    _save?.cancel();
+    final trip = _trip;
+    final sent = <String, Object?>{};
+    final fields = <String, dynamic>{};
+    final expense = <String, dynamic>{};
+    for (final key in _dirty.toList()) {
+      final value = _value(key);
+      if (identical(value, _invalid)) continue;
+      sent[key] = value;
+      (key == 'fuel_cost' || key == 'toll' ? expense : fields)[key] = value;
+    }
+    final project = _project;
+    final version = trip?.version;
+    if (fields.isNotEmpty) {
+      await _outbox.enqueueUpdate(_id, fields, serverVersion: version, project: !fields.containsKey('project_id') ? null : project == null ? null : {'id': project.id, 'code': project.code, 'name': project.name});
+    }
+    if (expense.isNotEmpty) await _outbox.enqueueExpense(_id, expense, serverVersion: version);
+    if (!mounted) return;
+    // 보내는 사이 사용자가 더 고친 칸은 계속 입력 중으로 둔다.
+    setState(() {
+      for (final e in sent.entries) {
+        if (_listEquals(_value(e.key), e.value)) _dirty.remove(e.key);
+      }
+    });
+  }
+
+  static bool _listEquals(Object? a, Object? b) => a is List && b is List ? a.join('\u0000') == b.join('\u0000') : a == b;
+
+  Future<void> _pickProject() async {
+    final result = await showModalBottomSheet<_ProjectChoice>(
+      context: context, isScrollControlled: true, builder: (_) => const _ProjectSheet());
+    if (result == null || !mounted) return;
+    setState(() {
+      _project = result.project;
+      _projectText.text = result.project == null ? '' : '${result.project!.code} ${result.project!.name}';
+    });
+    _changed('project_id');
+  }
+
+  Future<void> _editTime(String key) async {
+    final current = _time(key) ?? DateTime.now();
+    final date = await showDatePicker(
+      context: context, initialDate: current, firstDate: DateTime(2020), lastDate: DateTime.now().add(const Duration(days: 1)));
+    if (date == null || !mounted) return;
+    final time = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(current));
+    if (time == null) return;
+    final next = DateTime(date.year, date.month, date.day, time.hour, time.minute);
+    await _outbox.enqueueUpdate(_id, {key: toIso(next)}, serverVersion: _version);
+    if (mounted) setState(_sync);
+  }
+
+  // ───────── 사진 ─────────
+
+  Future<void> _photo(String phase, PhotoSource source) async {
+    try {
+      final done = await TripCapture(ref).photo(
+        tripId: _id, phase: phase, source: source, serverVersion: _version, serverHasPhoto: _trip?.photo(phase) != null);
+      if (done && mounted) {
+        _pollElapsed = Duration.zero;
+        setState(() => _pollStopped = false);
+        _schedulePoll();
+      }
+    } on PhotoRejected catch (e) {
+      _notify('$e');
+    } on PlatformException {
+      _notify('사진을 가져오지 못했습니다. 카메라와 사진 권한을 확인하세요');
+    }
+  }
+
+  Future<void> _receipt(PhotoSource source) async {
+    try {
+      await TripCapture(ref).receipt(tripId: _id, source: source, serverVersion: _version);
+    } on PhotoRejected catch (e) {
+      _notify('$e');
+    } on PlatformException {
+      _notify('사진을 가져오지 못했습니다. 카메라와 사진 권한을 확인하세요');
+    }
+  }
+
+  /// 사용자가 확인한 주유 값을 저장한다. 앞선 전송이 끝난 최신 version이 필요하다.
+  Future<String?> _saveRefuel(Refuel refuel, double liters, int amount, String card) async {
+    try {
+      await _outbox.drain();
+      if (_queue.forTrip(_id).any((i) => i.status == OutboxStatus.queued)) return '전송 대기 중입니다. 연결된 뒤 다시 저장하세요';
+      final latest = Trip.fromJson(await ref.read(apiProvider).get('/v1/trips/$_id') as Json);
+      await ref.read(apiProvider).patch('/v1/refuels/${refuel.id}', {
+        'version': latest.version, 'liters': liters, 'amount': amount, 'card_type': card});
+      await _load(silent: true);
+      return null;
+    } on ApiException catch (e) {
+      return e.toString();
+    } on OfflineException catch (e) {
+      return e.toString();
+    }
+  }
+
+  void _notify(String message) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+
+  void _close() => context.canPop() ? context.pop() : context.go('/trip');
+
+  // ───────── 화면 ─────────
+
+  @override
+  Widget build(BuildContext context) {
+    ref.listen(outboxProvider, (before, next) {
+      final was = before?.forTrip(_id).length ?? 0;
+      if (next.forTrip(_id).length < was) {
+        _pollElapsed = Duration.zero;
+        _load(silent: true);
+      } else if (mounted) {
+        setState(_sync);
+      }
+    });
+    final queue = ref.watch(outboxProvider);
+    final hasLocal = _startItem != null;
+    final Widget body;
+    if (!_loaded && !hasLocal) {
+      body = const Center(child: CircularProgressIndicator());
+    } else if (_trip == null && !hasLocal) {
+      body = PageBody(onRefresh: _refresh, children: [
+        ErrorNote(_error ?? '운행을 찾을 수 없습니다', onRetry: _load),
+      ]);
+    } else {
+      body = _content(queue);
+    }
+    return Scaffold(appBar: AppBar(title: const Text('운행 정보')), body: body);
+  }
+
+  Widget _content(OutboxData queue) {
+    final problems = queue.problems(_id);
+    final waiting = queue.forTrip(_id).where((i) => i.status == OutboxStatus.queued).toList();
+    final connectionNote = waiting.map((i) => i.error).whereType<String>().firstOrNull;
+    final arrivalPending = !_arrivalRegistered && !_readOnly && (_trip?.inProgress ?? true);
+    return PageBody(
+      onRefresh: _refresh,
+      bottom: arrivalPending
+          ? Column(mainAxisSize: MainAxisSize.min, children: [
+              FilledButton.icon(
+                onPressed: () => _photo(_arrival, PhotoSource.camera), icon: const Icon(Icons.photo_camera_outlined, size: 24),
+                label: const Text('도착 사진 찍기')),
+              const SizedBox(height: 12),
+              SecondaryButton(label: '사진 선택', icon: Icons.photo_library_outlined, onPressed: () => _photo(_arrival, PhotoSource.gallery)),
+            ])
+          : FilledButton(onPressed: _close, child: const Text('완료')),
+      children: [
+        if (_error != null) ...[ErrorNote(_error!, onRetry: _load), const SizedBox(height: 12)],
+        if (_readOnly) ...[
+          const Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+            StatusBadge('확인된 기록', tone: Tone.success), Text('관리자만 고칠 수 있습니다', style: AppText.control)]),
+          const SizedBox(height: 12),
+        ],
+        for (final p in problems) ...[OutboxProblemTile(p), const SizedBox(height: 12)],
+        if (waiting.isNotEmpty) ...[
+          Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+            StatusBadge(waiting.any((i) => i.photo != null) ? '사진 전송 대기' : '저장 대기', tone: Tone.warning),
+            if (connectionNote != null) Text(connectionNote, style: AppText.control),
+          ]),
+          const SizedBox(height: 12),
+        ],
+        _photoPanel(_departure, '출발 사진', queue),
+        if (_pollStopped) const Padding(
+          padding: EdgeInsets.only(top: 12), child: Text('판독이 길어지고 있습니다. 아래로 당겨 새로 고치세요', style: AppText.control)),
+        const SizedBox(height: sectionGap),
+        _form(),
+        if (_arrivalRegistered) ...[
+          const SizedBox(height: sectionGap),
+          _photoPanel(_arrival, '도착 사진', queue),
+          const SizedBox(height: sectionGap),
+          _summary(),
+          const SizedBox(height: sectionGap),
+          if (_personal) _expensePanel() else _refuelPanel(queue),
+        ],
+        const SizedBox(height: 8),
+      ]);
+  }
+
+  Widget _field(String label, TextEditingController controller, String key, {TextInputType? type, String? suffix, bool digits = false}) =>
+      Labeled(label: label, child: TextField(
+        controller: controller, enabled: !_readOnly, keyboardType: type, textInputAction: TextInputAction.next,
+        inputFormatters: digits ? [FilteringTextInputFormatter.digitsOnly] : null,
+        decoration: InputDecoration(suffixText: suffix), onChanged: (_) => _changed(key)));
+
+  Widget _form() => Panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+    const Text('운행 정보', style: AppText.section),
+    const SizedBox(height: 16),
+    _field('출발지', _origin, 'origin'),
+    for (var i = 0; i < _waypoints.length; i++) ...[
+      const SizedBox(height: 16),
+      Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+        Expanded(child: Labeled(label: '경유지 ${i + 1}', child: TextField(
+          controller: _waypoints[i], enabled: !_readOnly, textInputAction: TextInputAction.next, onChanged: (_) => _changed('waypoints')))),
+        if (!_readOnly) IconButton(
+          tooltip: '경유지 삭제', constraints: const BoxConstraints(minWidth: 52, minHeight: 52),
+          onPressed: () => setState(() {
+            _waypoints.removeAt(i).dispose();
+            _changed('waypoints');
+          }),
+          icon: const Icon(Icons.close)),
+      ]),
+    ],
+    if (!_readOnly) Align(alignment: Alignment.centerLeft, child: TextButton.icon(
+      onPressed: () => setState(() => _waypoints.add(TextEditingController())), icon: const Icon(Icons.add, size: 20), label: const Text('경유지 추가'))),
+    const SizedBox(height: 16),
+    _field('목적지', _destination, 'destination'),
+    const SizedBox(height: 16),
+    Labeled(label: '프로젝트', child: TextField(
+      controller: _projectText, readOnly: true, enabled: !_readOnly, onTap: _pickProject,
+      decoration: const InputDecoration(hintText: '선택', suffixIcon: Icon(Icons.expand_more)))),
+    if (_personal) ...[const SizedBox(height: 16), _field('업무 문서번호', _document, 'document_no')],
+  ]));
+
+  // ───────── 사진과 판독 상태 ─────────
+
+  Widget _photoPanel(String phase, String title, OutboxData queue) {
+    final departure = phase == _departure;
+    final key = departure ? 'departure_odo_km' : 'arrival_odo_km';
+    final controller = departure ? _departureOdo : _arrivalOdo;
+    final photo = _trip?.photo(phase);
+    final local = queue.photoItem(_id, phase);
+    final km = _odo(key);
+    final editing = departure ? _editDeparture : _editArrival;
+    final needsCheck = km == null && local == null && photo?.status == 'NEEDS_CHECK';
+    final suggested = photo?.suggestedKm;
+    void setEditing(bool v) => setState(() => departure ? _editDeparture = v : _editArrival = v);
+    final invalid = identical(_intOrNull(controller.text, 1), _invalid);
+
+    return Panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text(title, style: AppText.section),
+      const SizedBox(height: 12),
+      _PhotoView(path: local?.photo?.path, url: photo?.url),
+      const SizedBox(height: 16),
+      if (km != null)
+        Wrap(spacing: 12, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+          Text(formatKm(km), style: AppText.metric),
+          if (photo?.aiValueKm != null) StatusBadge(photo!.aiValueKm == km ? '자동 판독' : '직접 입력', tone: photo.aiValueKm == km ? Tone.info : Tone.neutral),
+          if (local != null) const StatusBadge('사진 전송 대기', tone: Tone.warning),
+          if (!_readOnly) TextButton(onPressed: () => setEditing(!editing), child: Text(editing ? '닫기' : '수정')),
+        ])
+      else if (needsCheck)
+        Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const StatusBadge('확인 필요', tone: Tone.warning),
+          if (suggested != null) ...[
+            const SizedBox(height: 8),
+            Text('읽은 값 ${formatKm(suggested)}', style: AppText.body),
+            if (!_readOnly) TextButton(onPressed: () {
+              (departure ? _departureOdo : _arrivalOdo).text = '$suggested';
+              setEditing(true);
+              _changed(key);
+            }, child: const Text('이 값으로 입력')),
+          ],
+        ])
+      else
+        Wrap(spacing: 12, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+          const Row(mainAxisSize: MainAxisSize.min, children: [
+            SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
+            SizedBox(width: 12),
+            Text('읽는 중', style: AppText.subtitle),
+          ]),
+          if (local != null) const StatusBadge('사진 전송 대기', tone: Tone.warning),
+          if (!_readOnly && !editing) TextButton(onPressed: () => setEditing(true), child: const Text('직접 입력')),
+        ]),
+      if (editing && !_readOnly) ...[
+        const SizedBox(height: 16),
+        Labeled(label: '${departure ? '출발' : '도착'} ODO', child: TextField(
+          controller: controller, keyboardType: TextInputType.number, inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+          decoration: InputDecoration(suffixText: 'km', errorText: invalid ? '1 이상의 숫자를 입력하세요' : null), onChanged: (_) => _changed(key))),
+      ],
+      if (!_readOnly) ...[
+        const SizedBox(height: 16),
+        if (needsCheck) ...[
+          if (!editing) SecondaryButton(label: '직접 입력', onPressed: () => setEditing(true)),
+          if (!editing) const SizedBox(height: 8),
+          SecondaryButton(label: '다시 찍기', icon: Icons.photo_camera_outlined, onPressed: () => _photo(phase, PhotoSource.camera)),
+          const SizedBox(height: 8),
+          SecondaryButton(label: '사진 선택', icon: Icons.photo_library_outlined, onPressed: () => _photo(phase, PhotoSource.gallery)),
+        ] else
+          Wrap(spacing: 8, children: [
+            TextButton(onPressed: () => _photo(phase, PhotoSource.camera), child: const Text('다시 찍기')),
+            TextButton(onPressed: () => _photo(phase, PhotoSource.gallery), child: const Text('사진 선택')),
+          ]),
+      ],
+    ]));
+  }
+
+  // ───────── 도착 후 ─────────
+
+  Widget _summary() {
+    final trip = _trip;
+    Widget row(String label, String value, {VoidCallback? onEdit}) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(children: [
+        Expanded(child: Text(label, style: AppText.label)),
+        Flexible(child: Text(value, textAlign: TextAlign.end, style: AppText.body)),
+        if (onEdit != null && !_readOnly) TextButton(onPressed: onEdit, child: const Text('수정')),
+      ]));
+    return Panel(child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      const Text('운행 요약', style: AppText.section),
+      const SizedBox(height: 8),
+      row('출발 ODO', formatKm(_odo('departure_odo_km'))),
+      row('도착 ODO', formatKm(_odo('arrival_odo_km'))),
+      row('거리', formatKm(trip?.distanceKm)),
+      row('출발 일시', formatDateTime(_time('started_at')), onEdit: () => _editTime('started_at')),
+      row('도착 일시', formatDateTime(_time('ended_at')), onEdit: () => _editTime('ended_at')),
+      if (trip != null && trip.issues.isNotEmpty) ...[
+        const SizedBox(height: 12),
+        for (final issue in trip.issues) Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(color: _tone(issue).background, borderRadius: BorderRadius.circular(12)),
+            child: Text(issue.message, style: AppText.control.copyWith(color: _tone(issue).foreground)))),
+      ],
+    ]));
+  }
+
+  Tone _tone(Issue issue) => switch (issue.severity) { 'ERROR' => Tone.danger, 'WARNING' => Tone.warning, _ => Tone.info };
+
+  Widget _expensePanel() => Panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+    const Text('경비', style: AppText.section),
+    const SizedBox(height: 16),
+    _field('유류비', _fuel, 'fuel_cost', type: TextInputType.number, suffix: '원', digits: true),
+    const SizedBox(height: 16),
+    _field('통행료', _toll, 'toll', type: TextInputType.number, suffix: '원', digits: true),
+  ]));
+
+  Widget _refuelPanel(OutboxData queue) {
+    final refuels = _trip?.refuels ?? const <Refuel>[];
+    final known = {for (final r in refuels) r.id};
+    // 서버에 아직 닿지 못한 영수증은 자리만 만들어 둔다.
+    final waiting = [for (final i in queue.forTrip(_id)) if (i.kind == OutboxKind.refuel && !known.contains(i.photo!.id)) i];
+    return Panel(child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      const Text('주유', style: AppText.section),
+      const SizedBox(height: 16),
+      if (refuels.isEmpty && waiting.isEmpty) const EmptyState('주유 기록이 없습니다'),
+      for (final item in waiting) ...[
+        RefuelTile(
+          key: ValueKey(item.photo!.id), waitingUpload: true, readOnly: true, onSave: (_, _, _) async => null,
+          refuel: Refuel.fromJson({'id': item.photo!.id, 'analysis_status': 'AWAITING_UPLOAD'})),
+        const SizedBox(height: 12),
+      ],
+      for (final r in refuels) ...[
+        RefuelTile(
+          key: ValueKey('${r.id}-${r.liters}-${r.amount}-${r.cardType}-${r.status}'), refuel: r, waitingUpload: queue.items.any((i) => i.photo?.id == r.id),
+          readOnly: _readOnly, onSave: (l, a, c) => _saveRefuel(r, l, a, c)),
+        const SizedBox(height: 12),
+      ],
+      if (!_readOnly) ...[
+        SecondaryButton(label: '영수증 찍기', icon: Icons.receipt_long_outlined, onPressed: () => _receipt(PhotoSource.camera)),
+        const SizedBox(height: 8),
+        SecondaryButton(label: '영수증 사진 선택', icon: Icons.photo_library_outlined, onPressed: () => _receipt(PhotoSource.gallery)),
+      ],
+    ]));
+  }
+}
+
+class _PhotoView extends StatelessWidget {
+  const _PhotoView({this.path, this.url});
+  final String? path, url;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget placeholder() => const Center(child: Icon(Icons.image_outlined, size: 40, color: AppColors.muted));
+    final Widget child;
+    if (path != null) {
+      child = Image.file(File(path!), fit: BoxFit.cover, errorBuilder: (_, _, _) => placeholder());
+    } else if (url != null) {
+      child = Image.network(url!, fit: BoxFit.cover, errorBuilder: (_, _, _) => placeholder());
+    } else {
+      child = placeholder();
+    }
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        height: 200, width: double.infinity,
+        decoration: BoxDecoration(color: AppColors.soft, border: Border.all(color: AppColors.blue200), borderRadius: BorderRadius.circular(12)),
+        child: child));
+  }
+}
+
+class _ProjectChoice {
+  const _ProjectChoice(this.project);
+  final Project? project;
+}
+
+class _ProjectSheet extends ConsumerStatefulWidget {
+  const _ProjectSheet();
+
+  @override
+  ConsumerState<_ProjectSheet> createState() => _ProjectSheetState();
+}
+
+class _ProjectSheetState extends ConsumerState<_ProjectSheet> {
+  String _query = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final projects = ref.watch(projectsProvider(_query));
+    return Padding(
+      padding: EdgeInsets.fromLTRB(pagePadding, 20, pagePadding, MediaQuery.of(context).viewInsets.bottom + 20),
+      child: SizedBox(height: MediaQuery.of(context).size.height * 0.6, child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        const Text('프로젝트', style: AppText.section),
+        const SizedBox(height: 12),
+        TextField(decoration: const InputDecoration(hintText: '이름이나 번호로 찾기'), onChanged: (v) => setState(() => _query = v.trim())),
+        const SizedBox(height: 12),
+        Expanded(child: projects.when(
+          loading: () => const Center(child: CircularProgressIndicator()),
+          error: (e, _) => ErrorNote(e, onRetry: () => ref.invalidate(projectsProvider(_query))),
+          data: (rows) => ListView(children: [
+            ListTile(title: const Text('프로젝트 없음'), onTap: () => Navigator.of(context).pop(const _ProjectChoice(null))),
+            if (rows.isEmpty) const EmptyState('찾는 프로젝트가 없습니다'),
+            for (final p in rows) ListTile(
+              title: Text('${p.code} ${p.name}'), onTap: () => Navigator.of(context).pop(_ProjectChoice(p))),
+          ]))),
+      ])));
+  }
 }

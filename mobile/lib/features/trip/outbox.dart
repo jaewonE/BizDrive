@@ -172,7 +172,9 @@ class OutboxController extends Notifier<OutboxData> {
     _save();
   }
 
-  void _touch() => _commit([...state.items]);
+  void _touch() {
+    if (!_disposed) _commit([...state.items]);
+  }
 
   // ───────── 넣기 ─────────
 
@@ -281,7 +283,7 @@ class OutboxController extends Notifier<OutboxData> {
     } else {
       _commit([...state.items, OutboxItem(
         id: _uuid.v4(), kind: kind, tripId: tripId, baseVersion: _nextBase(tripId, serverVersion),
-        data: {'fields': fields, if (project != null) 'project': project})]);
+        data: {'fields': fields, 'project': ?project})]);
     }
     unawaited(drain());
   }
@@ -364,6 +366,7 @@ class OutboxController extends Notifier<OutboxData> {
         }
       }
     } while (_again && !transient);
+    if (_disposed) return;
     _setSending(false);
     final interval = ref.read(outboxRetryProvider);
     if (!_disposed && (transient || state.items.any((i) => i.status == OutboxStatus.queued && i.error != null)) && interval != null) {
@@ -378,6 +381,7 @@ class OutboxController extends Notifier<OutboxData> {
 
   /// 같은 운행에서 거절된 항목 뒤의 요청은 보내지 않는다.
   OutboxItem? _next() {
+    if (_disposed) return null;
     final blocked = <String>{};
     for (final i in state.items) {
       if (blocked.contains(i.tripId)) continue;
@@ -433,7 +437,7 @@ class OutboxController extends Notifier<OutboxData> {
       case OutboxKind.start:
         return _withUpload(api, item, () async => await api.post('/v1/trips', {
           'id': item.tripId, 'vehicle_id': (item.data['vehicle'] as Json)['id'], 'started_at': item.data['started_at'],
-          'photo': item.photo!.toRequest(), if (item.data['reservation_id'] != null) 'reservation_id': item.data['reservation_id'],
+          'photo': item.photo!.toRequest(), 'reservation_id': ?item.data['reservation_id'],
         }) as Json, (res) => (res['trip'] as Json)['version'] as int);
       case OutboxKind.finish:
         return _withUpload(api, item, () async => await api.post('/v1/trips/${item.tripId}/arrival', {
@@ -474,6 +478,7 @@ class OutboxController extends Notifier<OutboxData> {
   }
 
   void _complete(OutboxItem item, int version) {
+    if (_disposed) return;
     final items = [...state.items];
     final index = items.indexWhere((i) => i.id == item.id);
     if (index < 0) return;
@@ -523,6 +528,7 @@ class OutboxController extends Notifier<OutboxData> {
       _complete(item, latest.version);
       return true;
     }
+    if (_disposed) return false;
     final items = [...state.items];
     final index = items.indexWhere((i) => i.id == item.id);
     if (!item.isEdit && !item.rebased) {
