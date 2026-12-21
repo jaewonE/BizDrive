@@ -1,8 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { api, ApiError, unwrap, type Schemas } from '../../api/client'
-import { VEHICLE_STATUS } from '../../features/admin/shared'
+import { LIVE } from '../../features/reservations/queries'
+import { LIVE_STATE } from '../../features/admin/shared'
 import { formatKm } from '../../lib/format'
 import { Badge, Button, ErrorNote, Field, Input, Loading, Modal, PageTitle, Panel, Select, Table, Tabs, type Column } from '../../ui'
 import { VEHICLE_KIND } from '../../ui/status'
@@ -18,6 +20,7 @@ const KIND_TABS: { value: KindFilter; label: string }[] = [
 
 export default function Vehicles() {
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
   const [includeArchived, setIncludeArchived] = useState(false)
   const [kindFilter, setKindFilter] = useState<KindFilter>('ALL')
   const [notice, setNotice] = useState<{ tone: 'success' | 'info'; message: string } | null>(null)
@@ -26,6 +29,7 @@ export default function Vehicles() {
 
   const vehiclesQuery = useQuery({
     queryKey: ['vehicles', { includeArchived, kindFilter }],
+    ...LIVE,
     queryFn: () =>
       unwrap(
         api.GET('/v1/vehicles', {
@@ -78,13 +82,27 @@ export default function Vehicles() {
       key: 'current_odo_km',
       header: '현재 ODO',
       align: 'right',
-      render: (row) => formatKm(row.current_odo_km),
+      render: (row) =>
+        row.last_trip && row.last_trip.review_status !== 'CONFIRMED' ? (
+          <button
+            type="button"
+            className="whitespace-nowrap font-semibold text-brand underline hover:text-brand-hover"
+            onClick={(e) => {
+              e.stopPropagation()
+              navigate(`/admin/trips/${row.last_trip!.id}`)
+            }}
+          >
+            확인 필요
+          </button>
+        ) : (
+          formatKm(row.current_odo_km)
+        ),
     },
     {
       key: 'status',
       header: '상태',
       render: (row) => {
-        const info = VEHICLE_STATUS[row.status]
+        const info = LIVE_STATE[row.live_state ?? (row.status === 'ARCHIVED' ? 'ARCHIVED' : 'AVAILABLE')]
         return <Badge tone={info.tone}>{info.label}</Badge>
       },
     },
@@ -175,7 +193,9 @@ export default function Vehicles() {
             columns={columns}
             rows={vehiclesQuery.data}
             rowKey={(row) => row.id}
-            empty={includeArchived ? '등록된 차량이 없습니다' : '사용 중인 차량이 없습니다'}
+            onRowClick={(row) => navigate(`/admin/maintenance/${row.id}`)}
+            rowClickable={(row) => row.kind === 'CORPORATE' && row.status === 'ACTIVE'}
+            empty={includeArchived ? '등록된 차량이 없습니다' : '사용 가능한 차량이 없습니다'}
           />
         )}
       </Panel>

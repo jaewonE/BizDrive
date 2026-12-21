@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:bizdrive/core/models.dart';
+import 'package:bizdrive/core/session.dart';
 import 'package:bizdrive/features/trip/outbox.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -71,6 +72,35 @@ void main() {
     expect(trip['arrival_odo_km'], 25214);
     expect(trip['status'], 'COMPLETED');
     expect(Directory('${dir.path}/photos').listSync(), isEmpty);
+  });
+
+  test('로그아웃 및 다른 사용자 로그인 시 대기열이 분리되고 원래 사용자가 이어 보낸다', () async {
+    backend.offline = true;
+    final id = await outbox().enqueueStart(vehicle: vehicle(), sourcePath: photo());
+    await outbox().drain();
+    await container.read(sessionProvider.notifier).clear();
+    expect(data().items, isEmpty);
+    expect(outbox().hasPendingRecords, isTrue);
+
+    final prefs = container.read(preferencesProvider);
+    final other = sessionJson();
+    (other['employee'] as Map)['id'] = 'e-2';
+    await prefs.setString('session', jsonEncode(other));
+    container.invalidate(sessionProvider);
+    container.read(sessionProvider);
+    await outbox().drain();
+    expect(data().items, isEmpty);
+    expect(outbox().hasPendingRecords, isTrue);
+    backend.offline = false;
+    await outbox().drain();
+    expect(backend.calls, isEmpty);
+
+    await prefs.setString('session', jsonEncode(sessionJson()));
+    container.invalidate(sessionProvider);
+    container.read(sessionProvider);
+    await outbox().drain();
+    expect(backend.trips.containsKey(id), isTrue);
+    expect(outbox().hasPendingRecords, isFalse);
   });
 
   test('응답이 유실돼도 3 → 4 → 5 순서가 이어진다', () async {

@@ -29,7 +29,7 @@ class ExcelVerificationError(RuntimeError):
 def _format_refuel_line(refuel: ExcelRefuel) -> str:
     liters = ""
     if refuel.liters is not None:
-        liters = f"{refuel.liters:.1f}".rstrip("0").rstrip(".")
+        liters = f"{refuel.liters:.3f}".rstrip("0").rstrip(".")
     amount = f"{refuel.amount:,}" if refuel.amount is not None else ""
     if not liters and not amount:
         return ""

@@ -26,6 +26,7 @@ class FakeBackend {
   bool dropNextResponse = false;
   int expiredPuts = 0;
   Map<String, dynamic>? rejectStart;
+  int rejectStartStatus = 422;
   Map<String, dynamic>? listError;
   Map<String, dynamic>? expenseCategoriesError;
   List<Map<String, dynamic>> projects = [{'id': 'p-1', 'code': 'P-001', 'name': '시험 프로젝트', 'completed': false}];
@@ -55,14 +56,22 @@ class FakeBackend {
 
   Map<String, dynamic> view(Map<String, dynamic> t) => {for (final e in t.entries) if (!e.key.startsWith('_')) e.key: e.value};
 
-  Map<String, dynamic> addPhoto(Map<String, dynamic> trip, String phase, Map<String, dynamic> req, {String status = 'QUEUED', int? km}) {
+  Map<String, dynamic> addPhoto(
+    Map<String, dynamic> trip,
+    String phase,
+    Map<String, dynamic> req, {
+    String status = 'QUEUED',
+    int? km,
+    String? url,
+    String? cropUrl,
+  }) {
     final photos = trip['photos'] as List;
     for (final p in photos) {
       if ((p as Map)['phase'] == phase) p['is_current'] = false;
     }
     final photo = {
       'id': req['id'], 'phase': phase, 'is_current': true, 'analysis_status': status, 'check_reason': null, 'ai_value_km': km,
-      'suggested_km': km, 'ai_engine': null, 'captured_at': null, 'uploaded_at': null, 'url': null};
+      'suggested_km': km, 'ai_engine': null, 'captured_at': null, 'uploaded_at': null, 'url': url, 'crop_url': cropUrl};
     photos.add(photo);
     return photo;
   }
@@ -112,6 +121,14 @@ class FakeBackend {
   http.Response _route(http.Request r, Map<String, dynamic>? body) {
     final path = r.url.path;
     final parts = r.url.pathSegments;
+    const otherEmployee = {'id': 'e-2', 'name': '가상 사용자', 'department': '가상팀'};
+    if (r.method == 'GET' && path == '/v1/health') return _json(200, {});
+    if (r.method == 'GET' && path == '/v1/employees') {
+      return _json(200, [sessionJson()['employee'], otherEmployee]);
+    }
+    if (r.method == 'POST' && path == '/v1/session' && body?['employee_id'] == otherEmployee['id']) {
+      return _json(201, {...sessionJson(), 'employee': otherEmployee});
+    }
     if (r.method == 'GET' && path == '/v1/vehicles') return _json(200, [vehicle ?? vehicleJson, personalVehicleJson]);
     if (r.method == 'GET' && path == '/v1/reservations') return _json(200, reservations);
     if (r.method == 'GET' && path == '/v1/projects') {
@@ -133,7 +150,7 @@ class FakeBackend {
       return _json(200, {'items': tripList.isNotEmpty ? tripList : [for (final t in trips.values) view(t)], 'total': trips.length});
     }
     if (r.method == 'POST' && path == '/v1/trips') {
-      if (rejectStart != null) return _json(422, rejectStart!);
+      if (rejectStart != null) return _json(rejectStartStatus, rejectStart!);
       final id = body!['id'] as String;
       final existing = trips[id];
       if (existing != null) return _json(200, {'trip': view(existing), 'upload': _upload(body['photo']['id'] as String, existing).isEmpty ? null : _upload(body['photo']['id'] as String, existing)});
@@ -174,6 +191,16 @@ class FakeBackend {
         trip['expense'] = {...?(trip['expense'] as Map<String, dynamic>?), ...body}..remove('version');
         trip['version'] = (trip['version'] as int) + 1;
         return _json(200, view(trip));
+      }
+      if (r.method == 'PUT' && sub == 'photos' && parts.length == 5) {
+        final phase = parts[4];
+        final photo = body!['photo'] as Map<String, dynamic>;
+        final known = (trip['photos'] as List).any((p) => (p as Map)['id'] == photo['id']);
+        if (known) return _json(200, {'trip': view(trip), 'upload': _upload(photo['id'] as String, trip).isEmpty ? null : _upload(photo['id'] as String, trip)});
+        if (body['version'] != trip['version']) return _error(409, 'VERSION_CONFLICT', '다른 사람이 먼저 바꿨습니다');
+        addPhoto(trip, phase, photo);
+        trip['version'] = (trip['version'] as int) + 1;
+        return _json(200, {'trip': view(trip), 'upload': _upload(photo['id'] as String, trip)});
       }
       if (r.method == 'POST' && sub == 'arrival') {
         final photo = body!['photo'] as Map<String, dynamic>;

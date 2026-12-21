@@ -47,7 +47,7 @@ class OutboxPhoto {
 class OutboxItem {
   OutboxItem({
     required this.id, required this.kind, required this.tripId, this.baseVersion, Json? data, this.photo,
-    this.status = OutboxStatus.queued, this.error, this.rebased = false, DateTime? createdAt,
+    this.status = OutboxStatus.queued, this.error, this.rebased = false, this.employeeId, DateTime? createdAt,
   }) : data = data ?? {}, createdAt = createdAt ?? DateTime.now();
 
   factory OutboxItem.fromJson(Json j) => OutboxItem(
@@ -55,9 +55,10 @@ class OutboxItem {
     baseVersion: j['base_version'] as int?, data: (j['data'] as Json?) ?? {},
     photo: j['photo'] == null ? null : OutboxPhoto.fromJson(j['photo'] as Json),
     status: OutboxStatus.values.byName(j['status'] as String), error: j['error'] as String?,
-    rebased: j['rebased'] as bool? ?? false, createdAt: DateTime.parse(j['created_at'] as String));
+    rebased: j['rebased'] as bool? ?? false, employeeId: j['employee_id'] as String?, createdAt: DateTime.parse(j['created_at'] as String));
 
   final String id, tripId;
+  String? employeeId;
   final OutboxKind kind;
   final DateTime createdAt;
   int? baseVersion;
@@ -79,7 +80,7 @@ class OutboxItem {
   int get nextVersion => kind == OutboxKind.start ? 1 : (baseVersion ?? 0) + 1;
 
   Json toJson() => {
-    'id': id, 'kind': kind.name, 'trip_id': tripId, 'base_version': baseVersion, 'data': data, 'photo': photo?.toJson(),
+    'id': id, 'kind': kind.name, 'trip_id': tripId, 'employee_id': employeeId, 'base_version': baseVersion, 'data': data, 'photo': photo?.toJson(),
     'status': status.name, 'error': error, 'rebased': rebased, 'created_at': createdAt.toIso8601String()};
 }
 
@@ -115,6 +116,8 @@ class OutboxData {
 class OutboxController extends Notifier<OutboxData> {
   static const _uuid = Uuid();
   final _known = <String, int>{};
+  List<OutboxItem> _allItems = [];
+  String? _employeeId;
   final _ready = Completer<void>();
   Directory? _dir;
   Future<void>? _running;
@@ -123,35 +126,56 @@ class OutboxController extends Notifier<OutboxData> {
   Timer? _retry;
 
   Future<void> get ready => _ready.future;
+  bool get hasPendingRecords => _allItems.isNotEmpty;
 
   @override
   OutboxData build() {
+    _employeeId = ref.read(sessionProvider)?.employeeId;
+    final initialEmployee = _employeeId;
+    ref.listen(sessionProvider.select((session) => session?.employeeId), (_, next) {
+      _employeeId = next;
+      _known.clear();
+      if (state.loaded) _publish();
+      unawaited(drain());
+    });
+    ref.listen(serverUrlProvider, (prev, next) {
+      if (prev != null && prev != next) unawaited(drain());
+    });
     ref.onDispose(() {
       _disposed = true;
       _retry?.cancel();
     });
-    Future.microtask(_load);
+    Future.microtask(() => _load(initialEmployee));
     return const OutboxData();
   }
 
-  Future<void> _load() async {
+  Future<void> _load(String? initialEmployee) async {
     try {
       final dir = await ref.read(outboxDirectoryProvider)();
       Directory('${dir.path}/photos').createSync(recursive: true);
       _dir = dir;
       final file = File('${dir.path}/queue.json');
       final items = <OutboxItem>[];
+      var migrated = false;
       if (file.existsSync()) {
         try {
           for (final j in (jsonDecode(file.readAsStringSync()) as Json)['items'] as List) {
-            items.add(OutboxItem.fromJson(j as Json));
+            final item = OutboxItem.fromJson(j as Json);
+            if (!j.containsKey('employee_id')) {
+              item.employeeId = initialEmployee;
+              migrated = true;
+            }
+            items.add(item);
           }
         } on FormatException {
           // 깨진 대기열 파일은 읽을 수 없다. 사진 파일은 그대로 남는다.
+          migrated = false;
         }
       }
       if (_disposed) return;
-      state = OutboxData(items: items, loaded: true);
+      _allItems = items;
+      _publish(loaded: true);
+      if (migrated) _save();
     } finally {
       if (!_ready.isCompleted) _ready.complete();
     }
@@ -162,18 +186,33 @@ class OutboxController extends Notifier<OutboxData> {
     final dir = _dir;
     if (dir == null) return;
     final tmp = File('${dir.path}/queue.json.tmp');
-    tmp.writeAsStringSync(jsonEncode({'items': [for (final i in state.items) i.toJson()]}), flush: true);
+    tmp.writeAsStringSync(jsonEncode({'items': [for (final i in _allItems) i.toJson()]}), flush: true);
     tmp.renameSync('${dir.path}/queue.json');
   }
 
   void _commit(List<OutboxItem> items) {
     if (_disposed) return;
-    state = OutboxData(items: List.unmodifiable(items), loaded: state.loaded, sending: state.sending);
+    for (final item in items) {
+      item.employeeId ??= _employeeId;
+    }
+    _allItems = [..._allItems.where((item) => item.employeeId != _employeeId), ...items];
+    _publish();
     _save();
   }
 
+  void _publish({bool? loaded}) {
+    state = OutboxData(
+      items: List.unmodifiable(_allItems.where((item) => _employeeId != null && item.employeeId == _employeeId)),
+      loaded: loaded ?? state.loaded,
+      sending: state.sending,
+    );
+  }
+
   void _touch() {
-    if (!_disposed) _commit([...state.items]);
+    if (!_disposed) {
+      _publish();
+      _save();
+    }
   }
 
   // ───────── 넣기 ─────────
@@ -347,7 +386,8 @@ class OutboxController extends Notifier<OutboxData> {
     do {
       _again = false;
       if (_next() == null) break;
-      if (ref.read(sessionProvider) == null) break;
+      final employee = _employeeId;
+      if (employee == null) break;
       _setSending(true);
       try {
         await ref.read(sessionProvider.notifier).renewIfExpired();
@@ -357,7 +397,7 @@ class OutboxController extends Notifier<OutboxData> {
       } on ApiException {
         // 세션을 새로 받지 못해도 기존 토큰으로 먼저 시도한다.
       }
-      while (!_disposed) {
+      while (!_disposed && _employeeId == employee) {
         final item = _next();
         if (item == null) break;
         if (!await _sendOne(item)) {
@@ -416,12 +456,29 @@ class OutboxController extends Notifier<OutboxData> {
         _touch();
         return false;
       }
-      if (e.isVersionConflict) return await _onConflict(api: ref.read(apiProvider), item: item);
+      if (e.isVersionConflict && item.employeeId == _employeeId) return await _onConflict(api: ref.read(apiProvider), item: item);
+      if (item.employeeId != _employeeId) return false;
+      if (item.kind == OutboxKind.start && _exclusiveCodes.contains(e.code)) {
+        _dropTrip(item, e);
+        return true;
+      }
       _reject(item, e.toString());
       return true;
     } finally {
       _inFlight = null;
     }
+  }
+
+  /// 이미 사용 중이거나 예약된 차량이라 시작하지 못한 운행. 대기열과 로컬 운행을 지우고 안내를 올린다.
+  void _dropTrip(OutboxItem start, ApiException e) {
+    if (_disposed) return;
+    for (final item in _allItems.where((i) => i.tripId == start.tripId)) {
+      _deleteFile(item.photo);
+    }
+    _allItems = [..._allItems.where((i) => i.tripId != start.tripId)];
+    _known.remove(start.tripId);
+    _touch();
+    ref.read(startRefusalsProvider.notifier).add(StartRefusal(code: e.code, message: e.toString(), tripId: start.tripId));
   }
 
   void _reject(OutboxItem item, String message) {
@@ -479,22 +536,23 @@ class OutboxController extends Notifier<OutboxData> {
 
   void _complete(OutboxItem item, int version) {
     if (_disposed) return;
-    final items = [...state.items];
+    final items = [..._allItems];
     final index = items.indexWhere((i) => i.id == item.id);
     if (index < 0) return;
     items.removeAt(index);
     _deleteFile(item.photo);
     // 내 요청보다 version이 더 올라갔으면 응답이 유실된 사이 다른 사람이 고친 것이다.
-    if (version > item.nextVersion) _rebase(items, item.tripId, index, version);
-    _commit(items);
+    if (version > item.nextVersion) _rebase(items, item, index, version);
+    _allItems = items;
+    _touch();
   }
 
   /// [from] 뒤의 같은 운행 요청을 새 version 위에 다시 이어 붙인다. 입력(수정)은 비교 화면으로 보낸다.
-  void _rebase(List<OutboxItem> items, String tripId, int from, int version) {
+  void _rebase(List<OutboxItem> items, OutboxItem previous, int from, int version) {
     var running = version;
     for (var i = from; i < items.length; i++) {
       final item = items[i];
-      if (item.tripId != tripId || item.status != OutboxStatus.queued) continue;
+      if (item.employeeId != previous.employeeId || item.tripId != previous.tripId || item.status != OutboxStatus.queued) continue;
       if (item.isEdit) {
         item
           ..status = OutboxStatus.conflict
@@ -529,20 +587,21 @@ class OutboxController extends Notifier<OutboxData> {
       return true;
     }
     if (_disposed) return false;
-    final items = [...state.items];
+    final items = [..._allItems];
     final index = items.indexWhere((i) => i.id == item.id);
     if (!item.isEdit && !item.rebased) {
       item
         ..baseVersion = latest.version
         ..rebased = true;
-      _rebase(items, item.tripId, index + 1, latest.version + 1);
+      _rebase(items, item, index + 1, latest.version + 1);
     } else {
       item
         ..status = OutboxStatus.conflict
         ..error = '다른 사람이 먼저 바꿨습니다';
-      _rebase(items, item.tripId, index + 1, latest.version);
+      _rebase(items, item, index + 1, latest.version);
     }
-    _commit(items);
+    _allItems = items;
+    _touch();
     return true;
   }
 }
@@ -553,6 +612,35 @@ class _Rejected implements Exception {
 }
 
 final outboxProvider = NotifierProvider<OutboxController, OutboxData>(OutboxController.new);
+
+/// 운행 시작이 "이미 사용 중·예약된 차량"으로 거절된 사실. 화면이 안내하고 처음 화면으로 돌아간 뒤 지운다.
+class StartRefusal {
+  const StartRefusal({required this.code, required this.message, required this.tripId});
+  final String code, message, tripId;
+  String get title => code == 'VEHICLE_RESERVED' ? '예약된 차량입니다' : '이미 사용 중인 차량입니다';
+}
+
+class StartRefusals extends Notifier<List<StartRefusal>> {
+  @override
+  List<StartRefusal> build() => const [];
+  final _refusedTrips = <String>{};
+  /// 이미 거절돼 지워진 운행이면 그 화면을 열지 않는다.
+  bool wasRefused(String tripId) => _refusedTrips.contains(tripId);
+  void add(StartRefusal refusal) {
+    _refusedTrips.add(refusal.tripId);
+    state = [...state, refusal];
+  }
+  StartRefusal? take() {
+    if (state.isEmpty) return null;
+    final first = state.first;
+    state = state.sublist(1);
+    return first;
+  }
+}
+
+final startRefusalsProvider = NotifierProvider<StartRefusals, List<StartRefusal>>(StartRefusals.new);
+
+const _exclusiveCodes = {'VEHICLE_IN_USE', 'VEHICLE_RESERVED', 'INVALID_STATE'};
 
 // ───────── 항목 비교 ─────────
 

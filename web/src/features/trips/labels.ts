@@ -11,7 +11,7 @@ export const CHECK_REASON: Record<NonNullable<Schemas['Photo']['check_reason']>,
 export const PHASE: Record<Schemas['Phase'], string> = { DEPARTURE: '출발', ARRIVAL: '도착' }
 export const TRIP_STATUS: Record<Schemas['TripStatus'], string> = { IN_PROGRESS: '진행 중', COMPLETED: '완료', CANCELLED: '취소' }
 export const OUTCOME: Record<Schemas['Attempt']['outcome'], string> = { ACCEPTED: '채택', ESCALATED: '2차로 넘김', REJECTED: '기각', ERROR: '오류' }
-export const ENGINE: Record<Schemas['Attempt']['engine'], string> = { CPU_OCR: 'CPU OCR', VLM: 'AI(terra)', TEXTRACT: 'Textract' }
+export const ENGINE: Record<Schemas['Attempt']['engine'], string> = { CPU_OCR: 'CPU OCR', VLM: 'AI 2차 판독', TEXTRACT: 'Textract' }
 export const ODO_SOURCE: Record<NonNullable<Schemas['Trip']['departure_odo_source']>, string> = { AI: 'AI', EMPLOYEE: '직원 입력', ADMIN: '관리자 입력' }
 export const ACTOR: Record<Schemas['AuditLog']['actor_type'], string> = { EMPLOYEE: '직원', ADMIN: '관리자', AI: 'AI', SYSTEM: '시스템', MCP: 'MCP' }
 export const FIELD: Record<string, string> = {

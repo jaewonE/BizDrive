@@ -162,6 +162,9 @@ def test_vehicle_delete_blocked_by_future_reservation_and_current_odo(client):
     assert next(v for v in client.get("/v1/vehicles", headers=h).json() if v["id"] == str(vehicle)
                 )["current_odo_km"] == 12345
     soon = datetime.now(UTC) + timedelta(days=3)
+    assert _book(client, emp, vehicle, soon, soon + timedelta(hours=1)).status_code == 409
+    with transaction() as conn:
+        conn.execute("UPDATE trip SET status = 'COMPLETED', ended_at = now() WHERE vehicle_id = %s", (vehicle,))
     res = _book(client, emp, vehicle, soon, soon + timedelta(hours=1)).json()
     assert client.delete(f"/v1/vehicles/{vehicle}", headers=h).json()["code"] == "VEHICLE_HAS_RESERVATIONS"
     admin_cancel = client.post(f"/v1/reservations/{res['id']}/cancel", headers=h, json={"version": 1})
@@ -198,6 +201,103 @@ def test_update_checks_version_owner_and_overlap_on_vehicle_change(client):
     assert actions == ["reservation.create", "reservation.update", "reservation.update", "reservation.cancel"]
 
 
+def test_admin_picks_reservation_owner(client):
+    admin, a, b = _employee("관리자"), _employee(), _employee()
+    v = _vehicle()
+    t = BASE + timedelta(days=40)
+    body = {"vehicle_id": str(v), "starts_at": _iso(t), "ends_at": _iso(t + timedelta(hours=1)),
+            "employee_id": str(a)}
+    assert client.post("/v1/reservations", headers=_auth(b), json=body).status_code == 403
+    made = client.post("/v1/reservations", headers=_auth(admin, "ADMIN"), json=body)
+    assert made.status_code == 201 and made.json()["employee"]["id"] == str(a)
+    # 같은 시간대는 지정된 직원 기준이 아니라 차량 기준으로 겹친다
+    assert client.post("/v1/reservations", headers=_auth(admin, "ADMIN"), json=body).status_code == 409
+    path = f"/v1/reservations/{made.json()['id']}"
+    assert client.patch(path, headers=_auth(a), json={"version": 1, "employee_id": str(b)}).status_code == 403
+    moved = client.patch(path, headers=_auth(admin, "ADMIN"), json={"version": 1, "employee_id": str(b)})
+    assert moved.status_code == 200 and moved.json()["employee"]["id"] == str(b)
+    ghost = client.patch(path, headers=_auth(admin, "ADMIN"), json={"version": 2, "employee_id": str(uuid.uuid4())})
+    assert ghost.status_code == 422
+    with transaction() as conn:
+        rows = conn.execute("SELECT after FROM audit_log WHERE entity = 'reservation' AND entity_id = %s ORDER BY id",
+                            (made.json()["id"],)).fetchall()
+    assert rows[0]["after"]["employee_id"] == str(a) and rows[1]["after"]["employee_id"] == str(b)
+
+
+def test_vehicle_last_trip_for_odometer_gate(client):
+    admin, emp = _employee("관리자"), _employee()
+    v = _vehicle()
+
+    def listed():
+        rows = client.get("/v1/vehicles", headers=_auth(admin, "ADMIN")).json()
+        return next(r for r in rows if r["id"] == str(v))
+
+    assert listed()["last_trip"] is None
+    with transaction() as conn:
+        old = conn.execute(
+            "INSERT INTO trip (id, vehicle_id, employee_id, department, started_at, ended_at, status, departure_odo_km, "
+            "departure_odo_source, arrival_odo_km, arrival_odo_source, review_status) VALUES (gen_random_uuid(), %s, %s, '시험팀', '2031-01-01T00:00Z', '2031-01-01T01:00Z', "
+            "'COMPLETED', 100, 'ADMIN', 150, 'ADMIN', 'CONFIRMED') RETURNING id", (v, emp)).fetchone()["id"]
+        new = conn.execute(
+            "INSERT INTO trip (id, vehicle_id, employee_id, department, started_at, status, departure_odo_km, departure_odo_source) "
+            "VALUES (gen_random_uuid(), %s, %s, '시험팀', '2031-01-02T00:00Z', 'IN_PROGRESS', 150, 'ADMIN') RETURNING id", (v, emp)).fetchone()["id"]
+        conn.execute(
+            "INSERT INTO trip (id, vehicle_id, employee_id, department, started_at, status, departure_odo_km, departure_odo_source) "
+            "VALUES (gen_random_uuid(), %s, %s, '시험팀', '2031-01-03T00:00Z', 'CANCELLED', 150, 'ADMIN')", (v, emp))
+    assert listed()["last_trip"] == {"id": str(new), "review_status": "UNCONFIRMED"}
+    with transaction() as conn:
+        conn.execute("UPDATE trip SET status='COMPLETED', ended_at='2031-01-02T02:00Z', arrival_odo_km=160, arrival_odo_source='ADMIN', "
+                     "review_status='CONFIRMED' WHERE id=%s", (new,))
+    assert listed()["last_trip"] == {"id": str(new), "review_status": "CONFIRMED"} and old != new
+
+
+def test_live_state_is_one_rule_for_list(client):
+    admin, emp = _employee("관리자"), _employee()
+    idle, booked, driving, old = _vehicle(), _vehicle(), _vehicle(), _vehicle()
+    with transaction() as conn:
+        conn.execute("INSERT INTO reservation (vehicle_id, employee_id, starts_at, ends_at) VALUES "
+                     "(%s, %s, now() - interval '1 hour', now() + interval '1 hour')", (booked, emp))
+        conn.execute("INSERT INTO reservation (vehicle_id, employee_id, starts_at, ends_at) VALUES "
+                     "(%s, %s, now() + interval '2 hour', now() + interval '3 hour')", (idle, emp))
+        conn.execute("INSERT INTO reservation (vehicle_id, employee_id, starts_at, ends_at) VALUES "
+                     "(%s, %s, now() - interval '1 hour', now() + interval '1 hour')", (driving, emp))
+        conn.execute("INSERT INTO trip (id, vehicle_id, employee_id, department, started_at, status, "
+                     "departure_odo_km, departure_odo_source) VALUES (gen_random_uuid(), %s, %s, '시험팀', now(), "
+                     "'IN_PROGRESS', 100, 'ADMIN')", (driving, emp))
+        conn.execute("UPDATE vehicle SET status = 'ARCHIVED' WHERE id = %s", (old,))
+    rows = {r["id"]: r["live_state"] for r in client.get(
+        "/v1/vehicles?include_archived=true", headers=_auth(admin, "ADMIN")).json()}
+    assert rows[str(idle)] == "AVAILABLE"  # 미래 예약은 사용 가능
+    assert rows[str(booked)] == "RESERVED"  # 요청자와 무관하게 진행 중인 예약
+    assert rows[str(driving)] == "IN_USE"  # 운행 중이 예약보다 우선
+    assert rows[str(old)] == "ARCHIVED"
+
+
+def test_vehicle_trips_for_timetable(client):
+    emp = _employee("운전자")
+    v, personal = _vehicle(), _vehicle("PERSONAL", _employee())
+    with transaction() as conn:
+        ids = {}
+        for key, vehicle, status, start, end in [
+            ("done", v, "COMPLETED", "2032-05-01T01:00Z", "2032-05-01T03:00Z"),
+            ("cancelled", v, "CANCELLED", "2032-05-01T04:00Z", None),
+            ("open", v, "IN_PROGRESS", "2032-05-01T05:00Z", None),
+            ("outside", v, "COMPLETED", "2032-05-03T01:00Z", "2032-05-03T02:00Z"),
+            ("personal", personal, "COMPLETED", "2032-05-01T01:00Z", "2032-05-01T02:00Z"),
+        ]:
+            ids[key] = str(conn.execute(
+                "INSERT INTO trip (id, vehicle_id, employee_id, department, started_at, ended_at, status, "
+                "departure_odo_km, departure_odo_source) VALUES (gen_random_uuid(), %s, %s, '시험팀', %s, %s, %s, "
+                "100, 'ADMIN') RETURNING id", (vehicle, emp, start, end, status)).fetchone()["id"])
+    rows = client.get("/v1/vehicles/trips", params={"from": "2032-05-01T00:00:00Z", "to": "2032-05-02T00:00:00Z"},
+                      headers=_auth(emp)).json()
+    got = {r["id"]: r for r in rows}
+    assert {ids["done"], ids["open"]} <= set(got)
+    assert not {ids["cancelled"], ids["personal"], ids["outside"]} & set(got)  # 취소·개인차량·기간 밖은 뺀다
+    assert got[ids["open"]]["ended_at"] is None and got[ids["open"]]["employee"]["name"] == "운전자"
+    assert got[ids["done"]]["status"] == "COMPLETED"
+
+
 def test_availability_list_and_validation(client):
     emp, vehicle = _employee(), _vehicle()
     t = BASE + timedelta(days=30)
@@ -223,3 +323,68 @@ def test_employees_and_projects_need_no_auth(client):
     assert r.status_code == 200 and any(e["name"] == "검색대상" for e in r.json())
     assert client.get("/v1/projects").status_code == 401
     assert client.get("/v1/projects", headers=_auth(_employee())).status_code == 200
+
+
+def _drive(client, emp, vehicle):
+    return client.post("/v1/trips", headers=_auth(emp), json={
+        "id": str(uuid.uuid4()), "vehicle_id": str(vehicle), "started_at": _iso(datetime.now(UTC)),
+        "photo": {"id": str(uuid.uuid4()), "content_type": "image/jpeg", "size": 1, "sha256": "a" * 64}})
+
+
+def test_reserved_vehicle_listed_with_usage_and_stale_selection_blocked(client):
+    owner, other, car = _employee(), _employee(), _vehicle()
+    now, hour = datetime.now(UTC), timedelta(hours=1)
+
+    def usage(emp):
+        rows = client.get("/v1/vehicles", headers=_auth(emp)).json()
+        return next(v for v in rows if v["id"] == str(car))["usage"]
+
+    assert _book(client, owner, car, now + 2 * hour, now + 3 * hour).status_code == 201
+    assert usage(other) is None
+    booking = _book(client, owner, car, now - hour, now + hour).json()
+    assert usage(owner) is None
+    assert usage(other)["state"] == "RESERVED"
+    assert _drive(client, other, car).status_code == 409
+    trip = _drive(client, other, _vehicle()).json()["trip"]
+    assert client.patch(f"/v1/trips/{trip['id']}", headers=_auth(other),
+                        json={"vehicle_id": str(car), "version": trip["version"]}).status_code == 409
+    assert _drive(client, owner, car).status_code == 201
+    assert usage(other)["state"] == "IN_USE"
+    assert client.post(f"/v1/reservations/{booking['id']}/cancel", headers=_auth(owner),
+                       json={"version": 1}).status_code == 200
+
+
+def test_active_trip_blocks_booking_and_alternatives(client):
+    driver, other, car, spare = _employee(), _employee(), _vehicle(), _vehicle()
+    start, end = BASE, BASE + timedelta(hours=1)
+    trip = _drive(client, driver, car).json()["trip"]
+    for emp in (driver, other):
+        assert _book(client, emp, car, start, end).status_code == 409
+    booking = _book(client, other, spare, start, end).json()
+    assert client.patch(f"/v1/reservations/{booking['id']}", headers=_auth(other),
+                        json={"version": 1, "vehicle_id": str(car)}).status_code == 409
+    clash = _book(client, driver, spare, start, end).json()
+    assert str(car) not in [v["id"] for v in clash["available_vehicles"]]
+    rows = client.get("/v1/vehicles/availability", headers=_auth(other),
+                      params={"from": _iso(start), "to": _iso(end)}).json()
+    assert not next(row for row in rows if row["vehicle"]["id"] == str(car))["available"]
+    assert client.delete(f"/v1/trips/{trip['id']}", headers=_auth(driver),
+                         params={"version": trip["version"]}).status_code == 204
+    assert _book(client, other, car, start, end).status_code == 201
+
+
+def test_booking_and_departure_race(client):
+    driver, other, car = _employee(), _employee(), _vehicle()
+    now, hour = datetime.now(UTC), timedelta(hours=1)
+    barrier = threading.Barrier(2)
+    results = []
+
+    def submit(request):
+        barrier.wait()
+        results.append(request().status_code)
+
+    thread = threading.Thread(target=submit, args=(lambda: _drive(client, driver, car),))
+    thread.start()
+    submit(lambda: _book(client, other, car, now - hour, now + hour))
+    thread.join()
+    assert sorted(results) == [201, 409]

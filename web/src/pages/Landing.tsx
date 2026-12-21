@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api, unwrap, type Schemas } from '../api/client'
 import { setSession } from '../lib/session'
-import { Badge, Empty, ErrorNote, Input, Loading, Tabs } from '../ui'
+import { Button, Empty, ErrorNote, Field, Loading, Select } from '../ui'
 
 type Role = Schemas['Role']
 
@@ -17,55 +17,68 @@ function Connection() {
     return () => clearInterval(timer)
   }, [health.isPending])
 
-  if (health.isPending) return <Badge tone="warning">{`연결 중 ${seconds}초`}</Badge>
-  if (health.isError) return <Badge tone="danger">연결 실패</Badge>
-  return <Badge tone="success">연결됨</Badge>
+  const label = health.isPending ? `연결 중 ${seconds}초` : health.isError ? '연결 실패' : '연결됨'
+  return <p role="status" className="fixed bottom-3 right-4 text-control text-muted">{label}</p>
+}
+
+function RolePanel({ title, enterLabel, role, employees, pending, onEnter }: {
+  title: string
+  enterLabel: string
+  role: Role
+  employees: Schemas['Employee'][]
+  pending: boolean
+  onEnter: (role: Role, employeeId: string) => void
+}) {
+  const [employeeId, setEmployeeId] = useState('')
+  const selected = employeeId || employees[0]?.id
+  return (
+    <section className="glass flex flex-col gap-5 p-6">
+      <h2 className="text-section">{title}</h2>
+      <Field label="이름">
+        {(id) => (
+          <Select id={id} value={selected} onChange={(e) => setEmployeeId(e.target.value)}>
+            {employees.map((e) => <option key={e.id} value={e.id}>{e.name} · {e.department}</option>)}
+          </Select>
+        )}
+      </Field>
+      <Button variant="primary" className="mt-auto" disabled={pending || !selected} onClick={() => selected && onEnter(role, selected)}>
+        {enterLabel}
+      </Button>
+    </section>
+  )
 }
 
 export default function Landing() {
   const navigate = useNavigate()
-  const [role, setRole] = useState<Role>('EMPLOYEE')
-  const [search, setSearch] = useState('')
   const employees = useQuery({ queryKey: ['employees'], queryFn: () => unwrap(api.GET('/v1/employees')), staleTime: 60_000 })
 
   const enter = useMutation({
-    mutationFn: (employeeId: string) => unwrap(api.POST('/v1/session', { body: { role, employee_id: employeeId } })),
+    mutationFn: ({ role, employeeId }: { role: Role; employeeId: string }) => unwrap(api.POST('/v1/session', { body: { role, employee_id: employeeId } })),
     onSuccess: (session) => {
       setSession(session)
       navigate(session.role === 'ADMIN' ? '/admin' : '/employee')
     },
   })
 
-  const keyword = search.trim().toLowerCase()
-  const shown = employees.data?.filter((e) => `${e.name} ${e.department}`.toLowerCase().includes(keyword))
-
   return (
-    <main className="mx-auto flex min-h-screen max-w-xl flex-col justify-center px-4 py-8 sm:px-6">
-      <section className="glass flex flex-col gap-5 p-6">
-        <header className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="text-display">BizDrive</h1>
-          <Connection />
-        </header>
-        <Tabs label="역할" value={role} onChange={setRole} options={[{ value: 'EMPLOYEE', label: '일반 사원' }, { value: 'ADMIN', label: '관리자' }]} />
-        <Input type="search" aria-label="이름 검색" placeholder="이름 또는 부서 검색" value={search} onChange={(e) => setSearch(e.target.value)} />
-        {enter.isError && <ErrorNote error={enter.error} />}
-        {employees.isPending ? <Loading />
-          : employees.isError ? <ErrorNote error={employees.error} onRetry={() => void employees.refetch()} />
-          : shown && shown.length === 0 ? <Empty>일치하는 이름이 없습니다</Empty>
-          : (
-            <ul className="flex max-h-[50vh] flex-col gap-1 overflow-y-auto">
-              {shown?.map((e) => (
-                <li key={e.id}>
-                  <button type="button" disabled={enter.isPending} onClick={() => enter.mutate(e.id)}
-                    className="flex w-full items-center justify-between gap-3 rounded-control px-4 py-3 text-left text-label hover:bg-blue-100 disabled:opacity-50">
-                    <span className="font-medium text-title">{e.name}</span>
-                    <span className="text-control text-muted">{enter.isPending && enter.variables === e.id ? '들어가는 중' : e.department}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-      </section>
+    <main className="mx-auto flex min-h-screen max-w-[880px] flex-col justify-center gap-8 px-4 py-12 sm:px-6">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-display text-brand">BizDrive</h1>
+          <p className="mt-1 text-control text-muted">계기판 사진으로 차량 운행·예약·정산을 한 번에</p>
+        </div>
+      </header>
+      <Connection />
+      {enter.isError && <ErrorNote error={enter.error} />}
+      {employees.isPending ? <Loading />
+        : employees.isError ? <ErrorNote error={employees.error} onRetry={() => void employees.refetch()} />
+        : employees.data.length === 0 ? <Empty>등록된 사원이 없습니다</Empty>
+        : (
+          <div className="grid gap-6 sm:grid-cols-2">
+            <RolePanel title="일반 사원" enterLabel="사원으로 입장" role="EMPLOYEE" employees={employees.data} pending={enter.isPending} onEnter={(role, employeeId) => enter.mutate({ role, employeeId })} />
+            <RolePanel title="관리자" enterLabel="관리자로 입장" role="ADMIN" employees={employees.data} pending={enter.isPending} onEnter={(role, employeeId) => enter.mutate({ role, employeeId })} />
+          </div>
+        )}
     </main>
   )
 }

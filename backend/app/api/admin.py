@@ -31,6 +31,7 @@ class SettingsModel(BaseModel):
     fuel_unit_price: int = Field(ge=1)
     maintenance_due_soon_ratio: float = Field(gt=0, le=1)
     daily_vlm_call_limit: int = Field(ge=0)
+    route_tolerance_km: int = Field(ge=0)
 
 
 @router.get("/logs", operation_id="listLogs")

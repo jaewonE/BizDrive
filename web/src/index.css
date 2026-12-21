@@ -26,6 +26,9 @@
   --color-warning-fg: #8a4009;
   --color-danger-bg: #fee2e2;
   --color-danger-fg: #9f1239;
+  --color-done-bg: #e2e8f0;
+  --color-done-line: #94a3b8;
+  --color-done-fg: #334155;
   --color-row-head: rgba(239, 247, 255, 0.5);
   --color-row-odd: rgba(255, 255, 255, 0.35);
   --color-row-even: rgba(243, 249, 255, 0.45);
@@ -59,16 +62,18 @@
 }
 
 @layer base {
+  /* 스크롤바가 생기고 없어지며 탭마다 화면 폭이 달라지지 않게 한다 */
+  html { scrollbar-gutter: stable; }
   body { @apply bg-page font-sans text-base text-body; }
   h1, h2, h3 { @apply font-semibold text-title; letter-spacing: -0.02em; }
   button { cursor: pointer; }
   button:disabled { cursor: not-allowed; }
-  :focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(47, 111, 224, 0.3); }
+  :focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(47, 111, 224, 0.75); }
   button, a, input, select, textarea { transition: background-color 0.15s, border-color 0.15s, box-shadow 0.15s, color 0.15s; }
 }
 
 @utility glass {
-  background: rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.72);
   backdrop-filter: blur(20px);
   border: 1px solid rgba(255, 255, 255, 0.82);
   border-radius: 18px;

@@ -156,6 +156,46 @@ void main() {
     expect(postedBodies[1]['vehicle_id'], 'v-b');
   });
 
+  testWidgets('운행 중인 차량은 배지로 표시하고 예약 창에서 뺀다. 저장이 VEHICLE_IN_USE로 거절되면 안내하고 목록을 다시 받는다', (tester) async {
+    var vehicleFetches = 0;
+    var usage = <String, dynamic>{
+      'state': 'IN_USE', 'employee_name': '김운행', 'starts_at': '2026-12-19T09:30:00+09:00', 'ends_at': null};
+    final json = {'content-type': 'application/json; charset=utf-8'};
+    final mockHttp = MockClient((request) async {
+      if (request.url.path == '/v1/vehicles') {
+        vehicleFetches++;
+        return http.Response.bytes(utf8.encode(jsonEncode([{...vehicleA, 'usage': usage}, vehicleB])), 200, headers: json);
+      }
+      if (request.url.path == '/v1/reservations' && request.method == 'GET') {
+        return http.Response.bytes(utf8.encode(jsonEncode([])), 200, headers: json);
+      }
+      if (request.url.path == '/v1/reservations' && request.method == 'POST') {
+        return http.Response.bytes(
+          utf8.encode(jsonEncode({'code': 'VEHICLE_IN_USE', 'message': '이운전 님이 12/19 09:50에 운행을 시작한 차량입니다'})),
+          409, headers: json);
+      }
+      return http.Response('{}', 404);
+    });
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        apiProvider.overrideWithValue(ApiClient(client: mockHttp)),
+        sessionProvider.overrideWith(_FakeSessionController.new),
+      ],
+      child: MaterialApp(theme: buildTheme(), home: const ReservationScreen())));
+    await tester.pumpAndSettle();
+
+    expect(find.text('운행 중 · 김운행'), findsOneWidget);
+    final fetchedBefore = vehicleFetches;
+    await tester.tap(find.widgetWithText(FilledButton, '예약하기'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, '예약하기').last);
+    await tester.pumpAndSettle();
+
+    expect(find.text('이운전 님이 12/19 09:50에 운행을 시작한 차량입니다'), findsOneWidget);
+    expect(find.text('차량 예약'), findsNothing);
+    expect(vehicleFetches, greaterThan(fetchedBefore));
+  });
+
   testWidgets('내 예약 변경·취소 시 version 포함 전송', (tester) async {
     final now = DateTime.now();
     final start = DateTime(now.year, now.month, now.day, 10);
@@ -264,5 +304,84 @@ void main() {
     await tester.tap(find.text('취소하기'));
     await tester.pumpAndSettle();
     expect(cancelBody?['version'], 3);
+  });
+
+  testWidgets('예약자가 출발하지 않은 예약은 출발 대기, 끝난 뒤에는 미이용 배지를 단다', (tester) async {
+    final now = DateTime.now();
+    final day = DateTime(now.year, now.month, now.day);
+    Map<String, Object?> reservation(String id, int hour, String? useState) => {
+          'id': id,
+          'vehicle': vehicleA,
+          'employee': {'id': 'emp-other', 'name': '김민지', 'department': '영업팀'},
+          'starts_at': day.add(Duration(hours: hour)).toUtc().toIso8601String(),
+          'ends_at': day.add(Duration(hours: hour + 1)).toUtc().toIso8601String(),
+          'purpose': null,
+          'status': 'CONFIRMED',
+          'cancel_reason': null,
+          'version': 1,
+          'use_state': useState,
+        };
+    final mockHttp = MockClient((request) async {
+      final body = switch (request.url.path) {
+        '/v1/vehicles' => [vehicleA],
+        '/v1/reservations' => [reservation('r-wait', 9, 'WAITING'), reservation('r-unused', 11, 'UNUSED'), reservation('r-plain', 14, null)],
+        _ => null,
+      };
+      if (body == null) return http.Response('{}', 404);
+      return http.Response.bytes(utf8.encode(jsonEncode(body)), 200, headers: {'content-type': 'application/json; charset=utf-8'});
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          apiProvider.overrideWithValue(ApiClient(client: mockHttp)),
+          sessionProvider.overrideWith(_FakeSessionController.new),
+        ],
+        child: MaterialApp(theme: buildTheme(), home: const ReservationScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('출발 대기'), findsOneWidget);
+    expect(find.text('미이용'), findsOneWidget);
+  });
+
+  testWidgets('화면을 연 채로 두면 5초마다 다시 받아 출발 대기로 바뀐다', (tester) async {
+    final now = DateTime.now();
+    final day = DateTime(now.year, now.month, now.day);
+    var calls = 0;
+    final mockHttp = MockClient((request) async {
+      Object? body;
+      if (request.url.path == '/v1/vehicles') body = [vehicleA];
+      if (request.url.path == '/v1/reservations') {
+        calls++;
+        body = [{
+          'id': 'r-1', 'vehicle': vehicleA, 'employee': {'id': 'emp-other', 'name': '김민지', 'department': '영업팀'},
+          'starts_at': day.add(const Duration(hours: 9)).toUtc().toIso8601String(),
+          'ends_at': day.add(const Duration(hours: 10)).toUtc().toIso8601String(),
+          'purpose': null, 'status': 'CONFIRMED', 'cancel_reason': null, 'version': 1,
+          'use_state': calls == 1 ? null : 'WAITING',
+        }];
+      }
+      if (body == null) return http.Response('{}', 404);
+      return http.Response.bytes(utf8.encode(jsonEncode(body)), 200, headers: {'content-type': 'application/json; charset=utf-8'});
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          apiProvider.overrideWithValue(ApiClient(client: mockHttp)),
+          sessionProvider.overrideWith(_FakeSessionController.new),
+        ],
+        child: MaterialApp(theme: buildTheme(), home: const ReservationScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('출발 대기'), findsNothing);
+
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pumpAndSettle();
+    expect(find.text('출발 대기'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
   });
 }

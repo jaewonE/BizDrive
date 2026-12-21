@@ -1,425 +1,130 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useMemo, useRef, useState, type FormEvent } from 'react'
-import { api, ApiError, unwrap, type Schemas } from '../../api/client'
-import { MAINTENANCE_KIND_LABEL, MAINTENANCE_STATE } from '../../features/admin/shared'
-import { EMPTY, formatDate, formatKm, seoulDay } from '../../lib/format'
-import { Badge, Button, ErrorNote, Field, Input, Loading, Modal, PageTitle, Panel, Table, type Column } from '../../ui'
+import { useQuery } from '@tanstack/react-query'
+import { ArrowDown, ArrowUp } from 'lucide-react'
+import { useState } from 'react'
+import { Link } from 'react-router-dom'
+import { api, unwrap, type Schemas } from '../../api/client'
+import { MAINTENANCE_KIND_LABEL, MAINTENANCE_KINDS, MAINTENANCE_STATE } from '../../features/admin/shared'
+import { PLACE_LABEL } from '../../features/maintenance/labels'
+import { PolicyModal } from '../../features/maintenance/PolicyModal'
+import { useFleetStatus } from '../../features/maintenance/useFleetStatus'
+import { Notice } from '../../features/reservations/Notice'
+import { formatKm } from '../../lib/format'
+import { Badge, Button, Empty, ErrorNote, Loading, PageTitle } from '../../ui'
 
-type MaintenanceItem = Schemas['MaintenanceStatus']
-type MaintenanceRecord = Schemas['MaintenanceRecord']
+type Item = Schemas['MaintenanceStatus']
+type SortKey = 'overdue' | 'dueSoon' | 'notSet' | 'model' | 'place'
 
-const itemKey = (item: MaintenanceItem) => `${item.vehicle.id}:${item.kind}`
+const GRID = 'grid grid-cols-[4.5rem_4.5rem_4.5rem_minmax(0,1fr)_5rem] items-center gap-3 px-5 lg:grid-cols-[4.5rem_4.5rem_4.5rem_minmax(10rem,14rem)_5rem_minmax(0,1fr)]'
+const COLUMNS: { key: SortKey; label: string; className: string }[] = [
+  { key: 'overdue', label: '초과', className: 'justify-center' },
+  { key: 'dueSoon', label: '임박', className: 'justify-center' },
+  { key: 'notSet', label: '미설정', className: 'justify-center' },
+  { key: 'model', label: '차량', className: '' },
+  { key: 'place', label: '위치', className: '' },
+]
+const PLACE_ORDER = { IN_USE: 0, RESERVED: 1, IDLE: 2 }
+
+const COUNT_TONE: Record<'danger' | 'warning' | 'neutral', string> = {
+  danger: 'bg-danger-bg text-danger-fg',
+  warning: 'bg-warning-bg text-warning-fg',
+  neutral: 'border border-blue-200 bg-soft text-muted',
+}
+
+function Count({ value, tone }: { value: number; tone: keyof typeof COUNT_TONE }) {
+  return (
+    <div className="flex justify-center">
+      {value === 0
+        ? <span className="text-sub text-muted">0</span>
+        : <span className={`inline-flex h-9 min-w-9 items-center justify-center rounded-pill px-2 text-sub font-semibold ${COUNT_TONE[tone]}`}>{value}</span>}
+    </div>
+  )
+}
 
 export default function Maintenance() {
-  const [intervalTarget, setIntervalTarget] = useState<MaintenanceItem | null>(null)
-  const [recordTarget, setRecordTarget] = useState<MaintenanceItem | null>(null)
-  const [historyTarget, setHistoryTarget] = useState<MaintenanceItem | null>(null)
+  const [policyOpen, setPolicyOpen] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
+  const vehicles = useQuery({ queryKey: ['vehicles', 'corporate'], queryFn: () => unwrap(api.GET('/v1/vehicles', { params: { query: { kind: 'CORPORATE' } } })) })
+  const maintenance = useQuery({ queryKey: ['maintenance'], queryFn: () => unwrap(api.GET('/v1/admin/maintenance')) })
+  const fleet = useFleetStatus()
 
-  const query = useQuery({
-    queryKey: ['maintenance'],
-    queryFn: () => unwrap(api.GET('/v1/admin/maintenance')),
+  const itemsOf = (vehicleId: string): Item[] =>
+    (maintenance.data?.filter((i) => i.vehicle.id === vehicleId) ?? []).sort((a, b) => MAINTENANCE_KINDS.indexOf(a.kind) - MAINTENANCE_KINDS.indexOf(b.kind))
+  const counts = { OVERDUE: 0, DUE_SOON: 0, NOT_SET: 0 }
+  for (const item of maintenance.data ?? []) if (item.state !== 'OK') counts[item.state] += 1
+  const [sort, setSort] = useState<{ key: SortKey; dir: 'asc' | 'desc' }>({ key: 'overdue', dir: 'desc' })
+  const toggle = (key: SortKey) => setSort((cur) => cur.key === key
+    ? { key, dir: cur.dir === 'desc' ? 'asc' : 'desc' }
+    : { key, dir: key === 'model' || key === 'place' ? 'asc' : 'desc' })
+  const rows = (vehicles.data ?? []).map((vehicle) => {
+    const items = itemsOf(vehicle.id)
+    const count = (state: Item['state']) => items.filter((i) => i.state === state).length
+    const place = fleet.isPending || fleet.isError ? null : fleet.placeOf(vehicle.id).state
+    return { vehicle, items, overdue: count('OVERDUE'), dueSoon: count('DUE_SOON'), notSet: count('NOT_SET'), placeOrder: place ? PLACE_ORDER[place] : 3, place: place ? PLACE_LABEL[place] : null }
+  }).sort((a, b) => {
+    const value = (r: typeof a) => sort.key === 'model' ? r.vehicle.model : sort.key === 'place' ? r.placeOrder : r[sort.key]
+    const [x, y] = [value(a), value(b)]
+    const diff = typeof x === 'string' ? x.localeCompare(String(y), 'ko') : Number(x) - Number(y)
+    return (sort.dir === 'desc' ? -diff : diff) || a.vehicle.model.localeCompare(b.vehicle.model, 'ko') || a.vehicle.plate_no.localeCompare(b.vehicle.plate_no)
   })
-
-  const sortedRows = useMemo(() => {
-    if (!query.data) return []
-    return [...query.data].sort((a, b) => {
-      const orderDiff = MAINTENANCE_STATE[a.state].order - MAINTENANCE_STATE[b.state].order
-      if (orderDiff !== 0) return orderDiff
-      const plateDiff = a.vehicle.plate_no.localeCompare(b.vehicle.plate_no, 'ko')
-      if (plateDiff !== 0) return plateDiff
-      return a.kind.localeCompare(b.kind)
-    })
-  }, [query.data])
-
-  const counts = useMemo(() => {
-    const result = { OVERDUE: 0, DUE_SOON: 0, NOT_SET: 0 }
-    for (const row of sortedRows) {
-      if (row.state === 'OVERDUE') result.OVERDUE += 1
-      else if (row.state === 'DUE_SOON') result.DUE_SOON += 1
-      else if (row.state === 'NOT_SET') result.NOT_SET += 1
-    }
-    return result
-  }, [sortedRows])
-
-  const columns: Column<MaintenanceItem>[] = [
-    {
-      key: 'vehicle',
-      header: '차량',
-      render: (row) => (
-        <div className="flex flex-col whitespace-nowrap">
-          <span className="font-semibold text-title">{row.vehicle.plate_no}</span>
-          <span className="text-control text-muted">{row.vehicle.model}</span>
-        </div>
-      ),
-    },
-    {
-      key: 'kind',
-      header: '항목',
-      render: (row) => <span className="whitespace-nowrap">{MAINTENANCE_KIND_LABEL[row.kind]}</span>,
-    },
-    {
-      key: 'progress',
-      header: '경과 / 주기',
-      render: (row) => {
-        if (row.interval_km == null) {
-          return <span className="text-control text-muted">주기 미설정</span>
-        }
-        const elapsed = row.elapsed_km ?? 0
-        const ratio = Math.min(100, Math.max(0, Math.round((elapsed / row.interval_km) * 100)))
-        const barColor =
-          row.state === 'OVERDUE' ? 'bg-danger' : row.state === 'DUE_SOON' ? 'bg-warning-fg' : 'bg-brand'
-        return (
-          <div className="min-w-[160px]">
-            <div className="mb-1 flex items-center justify-between gap-2 text-control">
-              <span className="text-body">
-                {row.elapsed_km == null ? EMPTY : formatKm(row.elapsed_km)} / {formatKm(row.interval_km)}
-              </span>
-              <span className="text-muted">{row.elapsed_km == null ? EMPTY : `${Math.round((elapsed / row.interval_km) * 100)}%`}</span>
-            </div>
-            <div className="h-2 w-full overflow-hidden rounded-pill bg-blue-100">
-              <div className={`h-full rounded-pill ${barColor}`} style={{ width: `${row.elapsed_km == null ? 0 : ratio}%` }} />
-            </div>
-          </div>
-        )
-      },
-    },
-    {
-      key: 'last',
-      header: '최근 교체',
-      render: (row) => (
-        <div className="flex flex-col">
-          <span>{formatDate(row.last_replaced_on)}</span>
-          <span className="text-control text-muted">{formatKm(row.last_odometer_km)}</span>
-        </div>
-      ),
-    },
-    {
-      key: 'state',
-      header: '상태',
-      render: (row) => {
-        const info = MAINTENANCE_STATE[row.state]
-        return <Badge tone={info.tone}>{info.label}</Badge>
-      },
-    },
-    {
-      key: 'actions',
-      header: '관리',
-      align: 'right',
-      render: (row) => (
-        <div className="inline-flex justify-end gap-2">
-          <Button
-            onClick={(e) => {
-              e.stopPropagation()
-              setNotice(null)
-              setIntervalTarget(row)
-            }}
-          >
-            주기 설정
-          </Button>
-          <Button
-            variant="primary"
-            onClick={(e) => {
-              e.stopPropagation()
-              setNotice(null)
-              setRecordTarget(row)
-            }}
-          >
-            교체 등록
-          </Button>
-          <Button
-            onClick={(e) => {
-              e.stopPropagation()
-              setHistoryTarget(row)
-            }}
-          >
-            이력
-          </Button>
-        </div>
-      ),
-    },
-  ]
+  const query = vehicles.isPending || maintenance.isPending ? null : vehicles.error ?? maintenance.error
 
   return (
-    <div>
-      <PageTitle
-        actions={
-          sortedRows.length > 0 && (
+    <>
+      <PageTitle actions={
+        <>
+          {maintenance.data && (
             <div className="flex flex-wrap gap-2">
               <Badge tone="danger">초과 {counts.OVERDUE}</Badge>
               <Badge tone="warning">임박 {counts.DUE_SOON}</Badge>
               <Badge tone="neutral">미설정 {counts.NOT_SET}</Badge>
             </div>
-          )
-        }
-      >
-        정비
-      </PageTitle>
-
-      {notice && (
-        <div role="status" className="mb-4 flex items-center justify-between gap-3 rounded-control bg-success-bg px-4 py-3 text-control font-medium text-success-fg">
-          <span>{notice}</span>
-          <Button onClick={() => setNotice(null)}>닫기</Button>
-        </div>
-      )}
-
-      <Panel title="법인차량 정비 현황">
-        {query.isLoading && <Loading />}
-        {query.isError && <ErrorNote error={query.error} onRetry={() => query.refetch()} />}
-        {query.data && (
-          <Table
-            columns={columns}
-            rows={sortedRows}
-            rowKey={itemKey}
-            empty="등록된 법인차량이 없습니다"
-          />
+          )}
+          <Button variant="primary" onClick={() => { setNotice(null); setPolicyOpen(true) }}>정비 정책</Button>
+        </>
+      }>정비</PageTitle>
+      {notice && <div className="mb-4"><Notice tone="success">{notice}</Notice></div>}
+      {vehicles.isPending || maintenance.isPending ? <Loading />
+        : query ? <ErrorNote error={query} onRetry={() => { void vehicles.refetch(); void maintenance.refetch() }} />
+        : vehicles.data!.length === 0 ? <Empty>등록된 법인차량이 없습니다</Empty>
+        : (
+          <div className="glass divide-y divide-blue-200 overflow-hidden">
+            <div className={`${GRID} bg-row-head py-2 text-control font-semibold text-muted`}>
+              {COLUMNS.map((c) => (
+                <button key={c.key} type="button" onClick={() => toggle(c.key)} aria-sort={sort.key === c.key ? (sort.dir === 'desc' ? 'descending' : 'ascending') : 'none'}
+                  className={`flex items-center gap-1 rounded-tab py-1 hover:text-title ${c.className} ${sort.key === c.key ? 'text-title' : ''}`}>
+                  {c.label}
+                  {sort.key === c.key && (sort.dir === 'desc' ? <ArrowDown size={14} /> : <ArrowUp size={14} />)}
+                </button>
+              ))}
+              <span className="hidden lg:block">항목 상태</span>
+            </div>
+            {rows.map((row) => {
+              const { vehicle: v, items, place } = row
+              return (
+                <Link key={v.id} to={`/admin/maintenance/${v.id}`} className={`${GRID} py-2.5 hover:bg-row-hover`}>
+                  <Count value={row.overdue} tone="danger" />
+                  <Count value={row.dueSoon} tone="warning" />
+                  <Count value={row.notSet} tone="neutral" />
+                  <div className="min-w-0">
+                    <p className="truncate text-sub font-semibold text-title">{v.model}</p>
+                    <p className="truncate text-control text-muted">{v.current_odo_km == null ? v.plate_no : `${v.plate_no} · ${formatKm(v.current_odo_km)}`}</p>
+                  </div>
+                  <div>{place ? <Badge tone={place.tone}>{place.label}</Badge> : null}</div>
+                  <div className="hidden lg:block">
+                    {items.length === 0
+                      ? <p className="text-control text-muted">정비 정책이 없습니다</p>
+                      : (
+                        <ul className="flex flex-wrap gap-2">
+                          {items.map((i) => <li key={i.kind}><Badge tone={MAINTENANCE_STATE[i.state].tone}>{MAINTENANCE_KIND_LABEL[i.kind]} {MAINTENANCE_STATE[i.state].label}</Badge></li>)}
+                        </ul>
+                      )}
+                  </div>
+                </Link>
+              )
+            })}
+          </div>
         )}
-      </Panel>
-
-      {intervalTarget && (
-        <IntervalModal
-          item={intervalTarget}
-          onClose={() => setIntervalTarget(null)}
-          onSaved={() => {
-            setIntervalTarget(null)
-            setNotice(`${intervalTarget.vehicle.plate_no} ${MAINTENANCE_KIND_LABEL[intervalTarget.kind]} 주기를 저장했습니다`)
-          }}
-        />
-      )}
-
-      {recordTarget && (
-        <AddRecordModal
-          item={recordTarget}
-          onClose={() => setRecordTarget(null)}
-          onSaved={() => {
-            setRecordTarget(null)
-            setNotice(`${recordTarget.vehicle.plate_no} ${MAINTENANCE_KIND_LABEL[recordTarget.kind]} 교체를 등록했습니다`)
-          }}
-        />
-      )}
-
-      {historyTarget && <HistoryModal item={historyTarget} onClose={() => setHistoryTarget(null)} />}
-    </div>
-  )
-}
-
-function IntervalModal({ item, onClose, onSaved }: { item: MaintenanceItem; onClose: () => void; onSaved: () => void }) {
-  const queryClient = useQueryClient()
-  const [intervalKm, setIntervalKm] = useState(item.interval_km != null ? String(item.interval_km) : '')
-  const [error, setError] = useState<string | null>(null)
-
-  const mutation = useMutation({
-    mutationFn: (value: number) =>
-      unwrap(
-        api.PUT('/v1/admin/maintenance/{vehicle_id}/{kind}', {
-          params: { path: { vehicle_id: item.vehicle.id, kind: item.kind } },
-          body: { interval_km: value },
-        }),
-      ),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['maintenance'] })
-      onSaved()
-    },
-    onError: (err) => {
-      if (err instanceof ApiError && err.code === 'VERSION_CONFLICT') {
-        queryClient.invalidateQueries({ queryKey: ['maintenance'] })
-      }
-    },
-  })
-
-  const handleSubmit = (e: FormEvent) => {
-    e.preventDefault()
-    const num = Number(intervalKm)
-    if (!Number.isInteger(num) || num < 1) {
-      setError('1 이상의 정수 km를 입력하세요')
-      return
-    }
-    setError(null)
-    mutation.mutate(num)
-  }
-
-  return (
-    <Modal
-      title={`${item.vehicle.plate_no} · ${MAINTENANCE_KIND_LABEL[item.kind]} 주기 설정`}
-      onClose={() => {
-        if (!mutation.isPending) onClose()
-      }}
-      footer={
-        <>
-          <Button disabled={mutation.isPending} onClick={onClose}>
-            취소
-          </Button>
-          <Button type="submit" form="interval-form" variant="primary" disabled={mutation.isPending}>
-            {mutation.isPending ? '저장 중...' : '저장'}
-          </Button>
-        </>
-      }
-    >
-      <form id="interval-form" onSubmit={handleSubmit} className="flex flex-col gap-4">
-        <Field label="교체 주기 (km)" error={error ?? undefined}>
-          {(id) => (
-            <Input
-              id={id}
-              type="number"
-              min={1}
-              step={1}
-              inputMode="numeric"
-              value={intervalKm}
-              placeholder="예: 10000"
-              onChange={(e) => setIntervalKm(e.target.value)}
-            />
-          )}
-        </Field>
-        {mutation.isError && <ErrorNote error={mutation.error} />}
-      </form>
-    </Modal>
-  )
-}
-
-function AddRecordModal({ item, onClose, onSaved }: { item: MaintenanceItem; onClose: () => void; onSaved: () => void }) {
-  const queryClient = useQueryClient()
-  const odoInputRef = useRef<HTMLInputElement>(null)
-  const [replacedOn, setReplacedOn] = useState(seoulDay())
-  const [odometerKm, setOdometerKm] = useState('')
-  const [note, setNote] = useState('')
-  const [odoRequired, setOdoRequired] = useState(false)
-  const [validationError, setValidationError] = useState<string | null>(null)
-
-  const mutation = useMutation({
-    mutationFn: (body: { replaced_on: string; odometer_km: number | null; note: string | null }) =>
-      unwrap(
-        api.POST('/v1/admin/maintenance/{vehicle_id}/{kind}/records', {
-          params: { path: { vehicle_id: item.vehicle.id, kind: item.kind } },
-          body,
-        }),
-      ),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['maintenance'] })
-      queryClient.invalidateQueries({ queryKey: ['maintenance-records', item.vehicle.id, item.kind] })
-      onSaved()
-    },
-    onError: (err) => {
-      if (err instanceof ApiError && err.code === 'ODOMETER_REQUIRED') {
-        setOdoRequired(true)
-        setTimeout(() => odoInputRef.current?.focus(), 0)
-      }
-      if (err instanceof ApiError && err.code === 'VERSION_CONFLICT') {
-        queryClient.invalidateQueries({ queryKey: ['maintenance'] })
-      }
-    },
-  })
-
-  const handleSubmit = (e: FormEvent) => {
-    e.preventDefault()
-    if (!replacedOn) {
-      setValidationError('교체 날짜를 입력하세요')
-      return
-    }
-    const trimmedOdo = odometerKm.trim()
-    if (odoRequired && !trimmedOdo) {
-      setValidationError('교체 시점 ODO를 입력하세요')
-      odoInputRef.current?.focus()
-      return
-    }
-    let parsedOdo: number | null = null
-    if (trimmedOdo) {
-      const num = Number(trimmedOdo)
-      if (!Number.isInteger(num) || num < 0) {
-        setValidationError('0 이상의 정수 km를 입력하세요')
-        return
-      }
-      parsedOdo = num
-    }
-    setValidationError(null)
-    mutation.mutate({
-      replaced_on: replacedOn,
-      odometer_km: parsedOdo,
-      note: note.trim() || null,
-    })
-  }
-
-  return (
-    <Modal
-      title={`${item.vehicle.plate_no} · ${MAINTENANCE_KIND_LABEL[item.kind]} 교체 등록`}
-      onClose={() => {
-        if (!mutation.isPending) onClose()
-      }}
-      footer={
-        <>
-          <Button disabled={mutation.isPending} onClick={onClose}>
-            취소
-          </Button>
-          <Button type="submit" form="record-form" variant="primary" disabled={mutation.isPending}>
-            {mutation.isPending ? '저장 중...' : '등록'}
-          </Button>
-        </>
-      }
-    >
-      <form id="record-form" onSubmit={handleSubmit} className="flex flex-col gap-4">
-        <Field label="교체 날짜">
-          {(id) => <Input id={id} type="date" value={replacedOn} onChange={(e) => setReplacedOn(e.target.value)} />}
-        </Field>
-        <Field
-          label={odoRequired ? '교체 시점 ODO (필수)' : '교체 시점 ODO (선택)'}
-          error={validationError ?? undefined}
-        >
-          {(id) => (
-            <input
-              ref={odoInputRef}
-              id={id}
-              type="number"
-              min={0}
-              step={1}
-              inputMode="numeric"
-              aria-invalid={odoRequired && !odometerKm.trim()}
-              value={odometerKm}
-              placeholder="비우면 해당 날짜 이전 마지막 ODO 사용"
-              onChange={(e) => {
-                setOdometerKm(e.target.value)
-                if (validationError) setValidationError(null)
-              }}
-              className="h-10 w-full rounded-control border border-[rgba(163,196,239,0.53)] bg-white/70 px-3 text-control text-body placeholder:text-muted focus:border-accent disabled:bg-blue-100 disabled:text-muted aria-invalid:border-danger"
-            />
-          )}
-        </Field>
-        <Field label="메모 (선택)">
-          {(id) => <Input id={id} value={note} placeholder="정비소, 특이사항 등" onChange={(e) => setNote(e.target.value)} />}
-        </Field>
-        {mutation.isError && <ErrorNote error={mutation.error} />}
-      </form>
-    </Modal>
-  )
-}
-
-function HistoryModal({ item, onClose }: { item: MaintenanceItem; onClose: () => void }) {
-  const recordsQuery = useQuery({
-    queryKey: ['maintenance-records', item.vehicle.id, item.kind],
-    queryFn: () =>
-      unwrap(
-        api.GET('/v1/admin/maintenance/{vehicle_id}/{kind}/records', {
-          params: { path: { vehicle_id: item.vehicle.id, kind: item.kind } },
-        }),
-      ),
-  })
-
-  const columns: Column<MaintenanceRecord>[] = [
-    { key: 'replaced_on', header: '교체 날짜', render: (row) => formatDate(row.replaced_on) },
-    { key: 'odometer_km', header: 'ODO', align: 'right', render: (row) => formatKm(row.odometer_km) },
-    { key: 'note', header: '메모', render: (row) => row.note || EMPTY },
-  ]
-
-  return (
-    <Modal
-      wide
-      title={`${item.vehicle.plate_no} · ${MAINTENANCE_KIND_LABEL[item.kind]} 교체 이력`}
-      onClose={onClose}
-      footer={<Button onClick={onClose}>닫기</Button>}
-    >
-      {recordsQuery.isLoading && <Loading />}
-      {recordsQuery.isError && <ErrorNote error={recordsQuery.error} onRetry={() => recordsQuery.refetch()} />}
-      {recordsQuery.data && (
-        <Table columns={columns} rows={recordsQuery.data} rowKey={(row) => row.id} empty="등록된 교체 이력이 없습니다" />
-      )}
-    </Modal>
+      {policyOpen && <PolicyModal onClose={() => setPolicyOpen(false)} onSaved={(message) => { setPolicyOpen(false); setNotice(message) }} />}
+    </>
   )
 }

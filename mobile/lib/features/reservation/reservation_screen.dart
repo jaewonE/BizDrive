@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
@@ -33,6 +35,9 @@ final reservationsProvider = FutureProvider.autoDispose<List<Reservation>>((ref)
   final day = ref.watch(reservationDateProvider);
   final from = DateTime(day.year, day.month, day.day);
   final to = from.add(const Duration(days: 1));
+  // 예약 시각이 지나며 출발 대기·미이용으로 바뀌는 것을 화면을 연 채로 볼 수 있게 주기적으로 다시 받는다
+  final timer = Timer(const Duration(seconds: 5), ref.invalidateSelf);
+  ref.onDispose(timer.cancel);
   final rows = await ref.watch(apiProvider).get('/v1/reservations', {
     'from': toIso(from),
     'to': toIso(to),
@@ -84,7 +89,7 @@ class ReservationScreen extends ConsumerWidget {
     required DateTime end,
     Reservation? existing,
   }) async {
-    final saved = await showModalBottomSheet<bool>(
+    final saved = await showModalBottomSheet<Object>(
       context: context,
       isScrollControlled: true,
       builder: (_) => ReservationSheet(
@@ -97,6 +102,11 @@ class ReservationScreen extends ConsumerWidget {
     );
     if (saved == true) {
       ref.invalidate(reservationsProvider);
+    } else if (saved is ReservationRefused) {
+      // 그 사이 운행이 시작됐다. 안내하고 목록을 새로 받아 첫 화면으로 돌아온다.
+      ref.invalidate(vehiclesProvider);
+      ref.invalidate(reservationsProvider);
+      if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(saved.message)));
     }
   }
 
@@ -117,12 +127,14 @@ class ReservationScreen extends ConsumerWidget {
             ?.where((v) => !v.isPersonal)
             .toList() ??
         const <Vehicle>[];
+    // 운행 중인 차량은 예약할 수 없다. 목록에는 남겨 두되 예약 창의 차량 선택에서는 뺀다.
+    final reservable = [for (final v in corporateVehicles) if (v.usage?.inUse != true) v];
 
     return Scaffold(
       appBar: AppBar(title: const Text('예약')),
       body: PageBody(
         onRefresh: () => _refresh(ref),
-        bottom: corporateVehicles.isEmpty
+        bottom: reservable.isEmpty
             ? null
             : FilledButton(
                 onPressed: () {
@@ -131,8 +143,8 @@ class ReservationScreen extends ConsumerWidget {
                   _openSheet(
                     context,
                     ref,
-                    corporateVehicles: corporateVehicles,
-                    vehicleId: corporateVehicles.first.id,
+                    corporateVehicles: reservable,
+                    vehicleId: reservable.first.id,
                     start: start,
                     end: end,
                   );
@@ -148,7 +160,8 @@ class ReservationScreen extends ConsumerWidget {
             onToday: () => ref.read(reservationDateProvider.notifier).setDate(DateTime.now()),
           ),
           const SizedBox(height: sectionGap),
-          if (vehiclesAsync.isLoading || reservationsAsync.isLoading)
+          // 주기적으로 다시 받을 때는 이전 목록을 그대로 두어 깜빡이거나 스크롤이 처음으로 가지 않게 한다
+          if ((vehiclesAsync.isLoading && !vehiclesAsync.isRefreshing) || (reservationsAsync.isLoading && !reservationsAsync.isRefreshing))
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 48),
               child: Center(child: CircularProgressIndicator()),
@@ -169,13 +182,13 @@ class ReservationScreen extends ConsumerWidget {
                   for (final r in reservationsAsync.value ?? const <Reservation>[])
                     if (r.vehicle.id == vehicle.id && r.status != 'CANCELLED') r,
                 ]..sort((a, b) => a.startsAt.compareTo(b.startsAt)),
-                onTapEmptyHour: (hour) {
+                onTapEmptyHour: vehicle.usage?.inUse == true ? (_) {} : (hour) {
                   final start = DateTime(day.year, day.month, day.day, hour);
                   final end = start.add(const Duration(hours: 1));
                   _openSheet(
                     context,
                     ref,
-                    corporateVehicles: corporateVehicles,
+                    corporateVehicles: reservable,
                     vehicleId: vehicle.id,
                     start: start,
                     end: end,
@@ -293,6 +306,8 @@ class _VehicleDayCard extends StatelessWidget {
               children: [
                 Text(vehicle.plateNo, style: AppText.subtitle),
                 Text(vehicle.model, style: AppText.control),
+                if (vehicle.usage case final usage? when usage.inUse)
+                  StatusBadge('운행 중 · ${usage.employeeName}', tone: Tone.warning),
               ],
             ),
             const SizedBox(height: 12),
@@ -387,6 +402,8 @@ class _ReservationRow extends StatelessWidget {
                     ),
                   ),
                   if (isMine) const StatusBadge('내 예약', tone: Tone.info),
+                  if (reservation.useState == 'WAITING') const StatusBadge('출발 대기', tone: Tone.warning),
+                  if (reservation.useState == 'UNUSED') const StatusBadge('미이용', tone: Tone.neutral),
                 ],
               ),
               if (reservation.purpose != null && reservation.purpose!.trim().isNotEmpty) ...[

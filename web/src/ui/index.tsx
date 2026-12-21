@@ -8,10 +8,10 @@ const BUTTON = {
   secondary: 'bg-blue-100 text-title hover:bg-blue-200',
   danger: 'bg-danger text-white hover:bg-danger-hover',
 }
-export function Button({ variant = 'secondary', className, ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: keyof typeof BUTTON }) {
+export function Button({ variant = 'secondary', large, className, ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: keyof typeof BUTTON; large?: boolean }) {
   return (
     <button type="button" {...rest}
-      className={cx('inline-flex h-[38px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-control px-[14px] text-control font-[650] disabled:opacity-50', BUTTON[variant], className)} />
+      className={cx('inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-control font-[650] disabled:opacity-50', large ? 'h-12 px-8 text-label' : 'h-[38px] px-[14px] text-control', BUTTON[variant], className)} />
   )
 }
 
@@ -55,7 +55,7 @@ export function Panel({ title, actions, className, children }: { title?: ReactNo
 
 export function PageTitle({ children, actions }: { children: ReactNode; actions?: ReactNode }) {
   return (
-    <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+    <div className="mb-[18px] flex flex-wrap items-center justify-between gap-3">
       <h1 className="text-display">{children}</h1>
       <div className="flex flex-wrap gap-3">{actions}</div>
     </div>
@@ -86,8 +86,8 @@ export function Tabs<T extends string>({ value, options, onChange, label }: { va
 }
 
 export type Column<T> = { key: string; header: string; align?: 'right'; render: (row: T) => ReactNode }
-export function Table<T>({ columns, rows, rowKey, onRowClick, selectedKey, empty }: {
-  columns: Column<T>[]; rows: T[]; rowKey: (row: T) => string; onRowClick?: (row: T) => void; selectedKey?: string; empty: string
+export function Table<T>({ columns, rows, rowKey, onRowClick, rowClickable, selectedKey, empty }: {
+  columns: Column<T>[]; rows: T[]; rowKey: (row: T) => string; onRowClick?: (row: T) => void; rowClickable?: (row: T) => boolean; selectedKey?: string; empty: string
 }) {
   if (rows.length === 0) return <Empty>{empty}</Empty>
   return (
@@ -101,10 +101,11 @@ export function Table<T>({ columns, rows, rowKey, onRowClick, selectedKey, empty
         <tbody>
           {rows.map((row) => {
             const key = rowKey(row)
+            const click = onRowClick && (rowClickable?.(row) ?? true) ? onRowClick : undefined
             return (
-              <tr key={key} onClick={onRowClick && (() => onRowClick(row))} tabIndex={onRowClick ? 0 : undefined}
-                onKeyDown={onRowClick && ((e) => { if (e.key === 'Enter' && e.target === e.currentTarget) onRowClick(row) })}
-                className={cx('border-b border-blue-200', key === selectedKey ? 'bg-row-selected' : 'odd:bg-row-odd even:bg-row-even hover:bg-row-hover', onRowClick && 'cursor-pointer')}>
+              <tr key={key} onClick={click && (() => click(row))} tabIndex={click ? 0 : undefined}
+                onKeyDown={click && ((e) => { if (e.key === 'Enter' && e.target === e.currentTarget) click(row) })}
+                className={cx('border-b border-blue-200', key === selectedKey ? 'bg-row-selected' : 'odd:bg-row-odd even:bg-row-even hover:bg-row-hover', click && 'cursor-pointer')}>
                 {columns.map((c) => <td key={c.key} className={cx('px-4 py-3', c.align === 'right' && 'whitespace-nowrap text-right')}>{c.render(row)}</td>)}
               </tr>
             )
@@ -144,7 +145,7 @@ export function Photo({ url, alt, className }: { url: string | null; alt: string
   return (
     <>
       <button type="button" className={cx(frame, 'block')} onClick={(e) => { e.stopPropagation(); setOpen(true) }} aria-label={`${alt} 크게 보기`}>
-        <img src={url} alt={alt} className="size-full object-cover" />
+        <img src={url} alt={alt} className="size-full object-contain" />
       </button>
       {open && <Modal wide title={alt} onClose={() => setOpen(false)}><img src={url} alt={alt} className="max-h-[75vh] w-full object-contain" /></Modal>}
     </>

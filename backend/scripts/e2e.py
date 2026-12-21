@@ -1,4 +1,4 @@
-"""실제 사진으로 전체 흐름을 확인한다. 로컬과 배포 환경 모두에서 쓴다.
+"""실제 사진으로 전체 흐름을 확인한다. 로컬 서버에서 쓴다.
 
 uv run python scripts/e2e.py --api http://localhost:8000 --photos ../private/photos [--truth ../eval/ground_truth.csv]
 도착 사진이 없으므로 출발 사진에 바이트를 덧붙인 사본을 도착으로 올리고, 도착값은 직원이 +128km로 고친다.
@@ -62,6 +62,7 @@ def main() -> None:
     ap.add_argument("--photos", type=Path, required=True)
     ap.add_argument("--truth", type=Path)
     ap.add_argument("--limit", type=int, default=99)
+    ap.add_argument("--project", default="구축", help="프로젝트 검색어")
     args = ap.parse_args()
     number = lambda p: int(re.search(r"(\d+)-1", p.name).group(1))
     truth = {}
@@ -72,12 +73,12 @@ def main() -> None:
     api = Api(args.api)
     people = api("GET", "/v1/employees").json()
     api.login("EMPLOYEE", people[0]["id"])
-    vehicles = {int(v["plate_no"][-2:]): v for v in api("GET", "/v1/vehicles", params={"kind": "CORPORATE"}).json()}
+    vehicles = api("GET", "/v1/vehicles", params={"kind": "CORPORATE"}).json()
     trips, correct, wrong, unread, times = [], 0, 0, 0, []
     for path in sorted((p for p in args.photos.iterdir() if p.suffix.lower() in TYPES), key=number)[:args.limit]:
         n, body, suffix = number(path), path.read_bytes(), path.suffix.lower()
         trip_id, started = str(uuid.uuid4()), time.time()
-        made = api("POST", "/v1/trips", json={"id": trip_id, "vehicle_id": vehicles[n]["id"], "started_at": datetime.now(UTC).isoformat(),
+        made = api("POST", "/v1/trips", json={"id": trip_id, "vehicle_id": vehicles[n % len(vehicles)]["id"], "started_at": datetime.now(UTC).isoformat(),
                                               "photo": describe(body, suffix)}).json()
         saved = time.time() - started
         upload(made["upload"], body)
@@ -94,8 +95,8 @@ def main() -> None:
     print(f"정답 {correct} 오답 {wrong} 확인필요 {unread} / {len(trips)}, 판독까지 중앙값 {sorted(times)[len(times) // 2]:.1f}s 최대 {max(times):.1f}s")
 
     trip, body, suffix, odo = trips[0]
-    tid, project = trip["id"], api("GET", "/v1/projects").json()[0]
-    trip = api("PATCH", f"/v1/trips/{tid}", json={"version": trip["version"], "origin": "용인", "destination": "아산", "project_id": project["id"],
+    tid, project = trip["id"], next(iter(api("GET", "/v1/projects", params={"q": args.project}).json()), None)
+    trip = api("PATCH", f"/v1/trips/{tid}", json={"version": trip["version"], "origin": "용인", "destination": "아산", "project_id": project and project["id"],
                                                   "departure_odo_km": odo}).json()
     end = describe(body + b"\0", suffix)
     done = api("POST", f"/v1/trips/{tid}/arrival", json={"version": trip["version"], "photo": end, "ended_at": datetime.now(UTC).isoformat()}).json()
@@ -103,7 +104,7 @@ def main() -> None:
     trip = wait_reading(api, tid, "ARRIVAL")
     trip = api("PATCH", f"/v1/trips/{tid}", json={"version": trip["version"], "arrival_odo_km": odo - 100}).json()
     assert trip["distance_km"] is None and "ODO_REGRESSION" in {i["code"] for i in trip["issues"]}
-    admin = next(p for p in people if p["department"] == "P&C팀")
+    admin = people[0]
     api.login("ADMIN", admin["id"])
     api("POST", f"/v1/trips/{tid}/review", expect=422, json={"action": "CONFIRM", "version": trip["version"]})
     trip = api("PATCH", f"/v1/trips/{tid}", json={"version": trip["version"], "arrival_odo_km": odo + 128}).json()

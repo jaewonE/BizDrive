@@ -6,7 +6,7 @@ from app.store import trips
 def list_for_trip(c, tid):
     rows = c.execute(
         """SELECT f.id,f.trip_id,t.version trip_version,f.liters::float,f.amount,f.card_type,f.analysis_status,
-    f.check_reason,f.ai_liters::float,f.ai_amount,CASE WHEN cc.last4 IS NOT NULL THEN 'CORPORATE' END suggested_card_type,
+    f.check_reason,f.ai_liters::float,f.ai_amount,f.ai_card_last4,CASE WHEN cc.last4 IS NOT NULL THEN 'CORPORATE' END suggested_card_type,
     CASE WHEN f.uploaded_at IS NOT NULL THEN f.object_key END receipt_url
     FROM refuel f JOIN trip t ON t.id=f.trip_id LEFT JOIN corporate_card cc ON cc.last4=f.ai_card_last4
     WHERE f.trip_id=%s AND f.deleted_at IS NULL ORDER BY f.created_at,f.id""",

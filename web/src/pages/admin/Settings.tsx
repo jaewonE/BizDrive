@@ -1,8 +1,10 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useLocation } from 'react-router-dom'
 import { api, ApiError, unwrap, type Schemas } from '../../api/client'
 import { ACTOR_LABEL, currentMonthRange, formatMs, formatUsd, summarizeDiff } from '../../features/admin/shared'
 import { EMPTY, formatDateTime, formatNumber } from '../../lib/format'
+import { ImportPanel } from '../../features/trips/ImportPanel'
 import { Badge, Button, ErrorNote, Field, Input, Loading, PageTitle, Panel, Select, Table, type Column } from '../../ui'
 
 type SettingsData = Schemas['Settings']
@@ -23,18 +25,30 @@ type MetricsRow = {
 }
 
 export default function Settings() {
+  const { hash } = useLocation()
   const initialRange = useMemo(() => currentMonthRange(), [])
   const [metricsFrom, setMetricsFrom] = useState(initialRange.from)
   const [metricsTo, setMetricsTo] = useState(initialRange.to)
   const [entityFilter, setEntityFilter] = useState('')
 
+  useEffect(() => {
+    if (hash === '#import') {
+      document.getElementById('import')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
+  }, [hash])
+
   return (
-    <div className="flex flex-col gap-6">
+    <>
       <PageTitle>설정·로그</PageTitle>
-      <SettingsFormPanel />
-      <AnalysisMetricsPanel from={metricsFrom} to={metricsTo} onFromChange={setMetricsFrom} onToChange={setMetricsTo} />
-      <AuditLogsPanel entityFilter={entityFilter} onEntityFilterChange={setEntityFilter} />
-    </div>
+      <div className="flex flex-col gap-6">
+        <SettingsFormPanel />
+        <AnalysisMetricsPanel from={metricsFrom} to={metricsTo} onFromChange={setMetricsFrom} onToChange={setMetricsTo} />
+        <div id="import" className="scroll-mt-6">
+          <ImportPanel />
+        </div>
+        <AuditLogsPanel entityFilter={entityFilter} onEntityFilterChange={setEntityFilter} />
+      </div>
+    </>
   )
 }
 
@@ -45,7 +59,9 @@ function SettingsFormPanel() {
     fuelUnitPrice: string
     dueSoonRatio: string
     dailyVlmLimit: string
+    routeTolerance: string
   } | null>(null)
+  const [editing, setEditing] = useState(false)
   const [validationError, setValidationError] = useState<string | null>(null)
   const [savedMessage, setSavedMessage] = useState<string | null>(null)
 
@@ -59,6 +75,7 @@ function SettingsFormPanel() {
     fuelUnitPrice: settingsQuery.data ? String(settingsQuery.data.fuel_unit_price) : '',
     dueSoonRatio: settingsQuery.data ? String(settingsQuery.data.maintenance_due_soon_ratio) : '',
     dailyVlmLimit: settingsQuery.data ? String(settingsQuery.data.daily_vlm_call_limit) : '',
+    routeTolerance: settingsQuery.data ? String(settingsQuery.data.route_tolerance_km) : '',
   }
 
   const updateField = (key: keyof typeof values, value: string) => {
@@ -69,6 +86,7 @@ function SettingsFormPanel() {
     mutationFn: (body: SettingsData) => unwrap(api.PUT('/v1/admin/settings', { body })),
     onSuccess: (data) => {
       setDraft(null)
+      setEditing(false)
       queryClient.setQueryData(['admin-settings'], data)
       queryClient.invalidateQueries({ queryKey: ['admin-settings'] })
       queryClient.invalidateQueries({ queryKey: ['maintenance'] })
@@ -91,6 +109,7 @@ function SettingsFormPanel() {
     const unitPrice = Number(values.fuelUnitPrice)
     const ratio = Number(values.dueSoonRatio)
     const vlmLimit = Number(values.dailyVlmLimit)
+    const tolerance = Number(values.routeTolerance)
 
     if (!Number.isInteger(maxDist) || maxDist < 1) {
       setValidationError('거리 상한은 1 이상의 정수여야 합니다')
@@ -105,7 +124,12 @@ function SettingsFormPanel() {
       return
     }
     if (!Number.isInteger(vlmLimit) || vlmLimit < 0) {
-      setValidationError('terra 하루 한도는 0 이상의 정수여야 합니다')
+      setValidationError('AI 2차 판독 하루 한도는 0 이상의 정수여야 합니다')
+      return
+    }
+
+    if (values.routeTolerance.trim() === '' || !Number.isInteger(tolerance) || tolerance < 0) {
+      setValidationError('지도 거리 허용 오차는 0 이상의 정수여야 합니다')
       return
     }
 
@@ -115,6 +139,7 @@ function SettingsFormPanel() {
       fuel_unit_price: unitPrice,
       maintenance_due_soon_ratio: ratio,
       daily_vlm_call_limit: vlmLimit,
+      route_tolerance_km: tolerance,
     })
   }
 
@@ -122,9 +147,16 @@ function SettingsFormPanel() {
     <Panel
       title="운영 설정"
       actions={
-        <Button type="submit" form="settings-form" variant="primary" disabled={settingsQuery.isLoading || saveMutation.isPending}>
-          {saveMutation.isPending ? '저장 중...' : '저장'}
-        </Button>
+        editing ? (
+          <>
+            <Button disabled={saveMutation.isPending} onClick={() => { setEditing(false); setDraft(null); setValidationError(null); saveMutation.reset() }}>취소</Button>
+            <Button type="submit" form="settings-form" variant="primary" disabled={settingsQuery.isLoading || saveMutation.isPending}>
+              {saveMutation.isPending ? '저장 중...' : '저장'}
+            </Button>
+          </>
+        ) : (
+          <Button variant="primary" disabled={!settingsQuery.data} onClick={() => { setSavedMessage(null); setEditing(true) }}>수정</Button>
+        )
       }
     >
       {settingsQuery.isLoading && <Loading />}
@@ -132,11 +164,12 @@ function SettingsFormPanel() {
 
       {settingsQuery.data && (
         <form id="settings-form" onSubmit={handleSubmit} className="flex flex-col gap-4">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <Field label="하루 거리 상한 (km)">
               {(id) => (
                 <Input
                   id={id}
+                  disabled={!editing}
                   type="number"
                   min={1}
                   step={1}
@@ -151,6 +184,7 @@ function SettingsFormPanel() {
                 <>
                   <Input
                     id={id}
+                    disabled={!editing}
                     type="number"
                     min={1}
                     step={1}
@@ -166,6 +200,7 @@ function SettingsFormPanel() {
               {(id) => (
                 <Input
                   id={id}
+                  disabled={!editing}
                   type="number"
                   min={0.01}
                   max={1}
@@ -177,16 +212,31 @@ function SettingsFormPanel() {
                 />
               )}
             </Field>
-            <Field label="terra 하루 한도 (회)">
+            <Field label="AI 2차 판독 하루 한도 (회)">
               {(id) => (
                 <Input
                   id={id}
+                  disabled={!editing}
                   type="number"
                   min={0}
                   step={1}
                   inputMode="numeric"
                   value={values.dailyVlmLimit}
                   onChange={(e) => updateField('dailyVlmLimit', e.target.value)}
+                />
+              )}
+            </Field>
+            <Field label="지도 거리 허용 오차 (km)">
+              {(id) => (
+                <Input
+                  id={id}
+                  disabled={!editing}
+                  type="number"
+                  min={0}
+                  step={1}
+                  inputMode="numeric"
+                  value={values.routeTolerance}
+                  onChange={(e) => updateField('routeTolerance', e.target.value)}
                 />
               )}
             </Field>
@@ -203,6 +253,21 @@ function SettingsFormPanel() {
       )}
     </Panel>
   )
+}
+
+const ENGINE_HELP: Record<string, string> = {
+  CPU_OCR: '서버 CPU에서 계기판 숫자를 읽는 1차 판독',
+  VLM: 'OCR이 확신하지 못한 사진을 다시 읽는 이미지 AI 판독',
+}
+
+/** 표에 나오는 모델 이름에 키워드가 들어 있는지로 설명을 찾는다 */
+function modelHelp(model: string): string | undefined {
+  const name = model.toLowerCase()
+  if (name.includes('yolo')) return '계기판 사진에서 주행거리 숫자 위치를 찾는 미세 조정 모델(best.onnx)과 OCR을 함께 쓰는 판독'
+  if (name.includes('rapidocr')) return '서버 CPU에서 숫자와 글자를 읽는 OCR'
+  if (name.includes('gpt')) return 'OCR이 확신하지 못한 사진을 다시 읽는 OpenAI 이미지 모델'
+  if (name === 'decode') return '사진 파일을 열지 못한 경우'
+  return undefined
 }
 
 function AnalysisMetricsPanel({
@@ -230,8 +295,8 @@ function AnalysisMetricsPanel({
   })
 
   const columns: Column<MetricsRow>[] = [
-    { key: 'engine', header: '엔진', render: (row) => <span className="whitespace-nowrap font-semibold text-title">{row.engine}</span> },
-    { key: 'model', header: '모델', render: (row) => <span className="whitespace-nowrap">{row.model}</span> },
+    { key: 'engine', header: '엔진', render: (row) => <span title={ENGINE_HELP[row.engine]} className={`whitespace-nowrap font-semibold text-title ${ENGINE_HELP[row.engine] ? 'cursor-help' : ''}`}>{row.engine}</span> },
+    { key: 'model', header: '모델', render: (row) => <span title={modelHelp(row.model)} className={`whitespace-nowrap ${modelHelp(row.model) ? 'cursor-help' : ''}`}>{row.model}</span> },
     { key: 'accepted', header: '채택', align: 'right', render: (row) => formatNumber(row.accepted) },
     { key: 'escalated', header: '전환', align: 'right', render: (row) => formatNumber(row.escalated) },
     { key: 'rejected', header: '거절', align: 'right', render: (row) => formatNumber(row.rejected) },

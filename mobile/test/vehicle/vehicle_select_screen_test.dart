@@ -138,6 +138,46 @@ void main() {
     expect(fakeSelected.state, 'v-pers-new');
   });
 
+  testWidgets('운행 중이거나 예약된 법인차량은 목록에 보이지만 고를 수 없고 사유가 보인다', (tester) async {
+    Map<String, dynamic> corp(String id, String plate, Map<String, dynamic>? usage) => {
+      'id': id, 'kind': 'CORPORATE', 'plate_no': plate, 'model': '카니발', 'status': 'ACTIVE', 'owner_id': null,
+      'current_odo_km': 1000, 'usage': usage};
+    final vehicles = [
+      corp('v-free', '10가1001', null),
+      corp('v-use', '10가1002', {'state': 'IN_USE', 'employee_name': '김운행', 'starts_at': '2026-12-19T09:30:00+09:00', 'ends_at': null}),
+      corp('v-res', '10가1003', {'state': 'RESERVED', 'employee_name': '이예약', 'starts_at': '2026-12-19T10:00:00+09:00', 'ends_at': '2026-12-19T11:30:00+09:00'}),
+    ];
+    var fetches = 0;
+    final mockHttp = MockClient((request) async {
+      if (request.url.path == '/v1/vehicles') fetches++;
+      return http.Response.bytes(utf8.encode(jsonEncode(vehicles)), 200, headers: {'content-type': 'application/json; charset=utf-8'});
+    });
+    final selected = _FakeSelectedVehicle();
+    final router = GoRouter(initialLocation: '/vehicles', routes: [
+      GoRoute(path: '/vehicles', builder: (_, _) => const VehicleSelectScreen()),
+    ]);
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        apiProvider.overrideWithValue(ApiClient(client: mockHttp)),
+        sessionProvider.overrideWith(_FakeSessionController.new),
+        selectedVehicleProvider.overrideWith(() => selected),
+      ],
+      child: MaterialApp.router(theme: buildTheme(), routerConfig: router)));
+    await tester.pumpAndSettle();
+
+    expect(fetches, greaterThanOrEqualTo(1));
+    expect(find.text('10가1002'), findsOneWidget);
+    expect(find.text('운행 중 · 김운행 · 09:30 출발'), findsOneWidget);
+    expect(find.text('예약 · 이예약 · 10:00~11:30'), findsOneWidget);
+    await tester.tap(find.text('10가1002'));
+    await tester.tap(find.text('10가1003'));
+    await tester.pumpAndSettle();
+    expect(selected.state, 'v-corp-1');
+    await tester.tap(find.text('10가1001'));
+    await tester.pumpAndSettle();
+    expect(selected.state, 'v-free');
+  });
+
   testWidgets('사용자 변경 버튼 호출 시 세션 초기화', (tester) async {
     final mockHttp = MockClient((request) async {
       return http.Response.bytes(

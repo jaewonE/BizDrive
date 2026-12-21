@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
-import { api, unwrap, type Schemas } from '../../api/client'
+import { useEffect, useRef, useState } from 'react'
+import { ApiError, api, unwrap, type Schemas } from '../../api/client'
 import { formatNumber } from '../../lib/format'
 import { Button, Field, Input, Panel, Select } from '../../ui'
 import { ProjectPicker } from '../master/ProjectPicker'
@@ -33,16 +33,18 @@ export function ValuesPanel({ trip, report, onDirty }: { trip: TripDetail; repor
   const categories = useExpenseCategories()
   const base = serverDraft(trip)
   const [draft, setDraft] = useState<Draft>({})
-  const projectKey = `${trip.id}:${trip.project?.id ?? ''}`
-  const [pickedProject, setPickedProject] = useState<{ key: string; project: Project | null } | null>(null)
+  const editVersion = useRef<number | null>(null)
+  const [pickedProject, setPickedProject] = useState<Project | null>(null)
   const [saved, setSaved] = useState(false)
 
   const value = (key: string) => draft[key] ?? base[key]
   const edit = (key: string, v: string) => {
+    if (Object.keys(draft).length === 0) editVersion.current = trip.version
     setSaved(false)
     setDraft((d) => (v === base[key] ? Object.fromEntries(Object.entries(d).filter(([k]) => k !== key)) : { ...d, [key]: v }))
   }
   const changeAccount = (nextAccount: string) => {
+    if (Object.keys(draft).length === 0) editVersion.current = trip.version
     setSaved(false)
     setDraft((d) => {
       const next = { ...d }
@@ -54,11 +56,11 @@ export function ValuesPanel({ trip, report, onDirty }: { trip: TripDetail; repor
     })
   }
   const changeProject = (next: Project | null) => {
-    setPickedProject({ key: projectKey, project: next })
+    setPickedProject(next)
     edit('project', next?.id ?? '')
   }
 
-  const currentProject: Project | null = pickedProject && pickedProject.key === projectKey ? pickedProject.project : (trip.project ?? null)
+  const currentProject: Project | null = 'project' in draft ? pickedProject : (trip.project ?? null)
   const currentAccount = value('account')
   const currentSubAccount = value('sub_account')
   const categoryList = categories.data ?? []
@@ -104,7 +106,7 @@ export function ValuesPanel({ trip, report, onDirty }: { trip: TripDetail; repor
       if ('client_name' in d) expense.client_name = d.client_name || null
       if ('work_type' in d) expense.work_type = (d.work_type || null) as Schemas['Expense']['work_type']
 
-      let version = trip.version
+      let version = Object.keys(draft).length > 0 ? (editVersion.current ?? trip.version) : trip.version
       if (Object.keys(tripBody).length > 0) version = (await unwrap(api.PATCH('/v1/trips/{trip_id}', { params: { path: { trip_id: trip.id } }, body: { version, ...tripBody } }))).version
       if (Object.keys(expense).length > 0) {
         await unwrap(api.PATCH('/v1/trips/{trip_id}/expense', {
@@ -113,8 +115,11 @@ export function ValuesPanel({ trip, report, onDirty }: { trip: TripDetail; repor
         }))
       }
     },
-    onSuccess: () => { setDraft({}); setPickedProject(null); setSaved(true); refresh() },
-    onError: (e) => { refresh(); report(e) },
+    onSuccess: () => { editVersion.current = null; setDraft({}); setPickedProject(null); setSaved(true); refresh() },
+    onError: (e) => {
+      if (e instanceof ApiError && e.code === 'VERSION_CONFLICT') editVersion.current = null
+      refresh(); report(e)
+    },
   })
 
   const odoRow = (label: string, key: 'dep' | 'arr', photo: typeof dep, serverFinal: number | null, source: Schemas['Trip']['departure_odo_source'], disabled: boolean) => {
@@ -164,6 +169,24 @@ export function ValuesPanel({ trip, report, onDirty }: { trip: TripDetail; repor
         <Field label="출발지">{(id) => <Input id={id} disabled={locked} placeholder="-" value={value('origin')} onChange={(e) => edit('origin', e.target.value)} />}</Field>
         <Field label="목적지">{(id) => <Input id={id} disabled={locked} placeholder="-" value={value('destination')} onChange={(e) => edit('destination', e.target.value)} />}</Field>
         <Field label="경유지 (쉼표로 구분)" className="sm:col-span-2">{(id) => <Input id={id} disabled={locked} placeholder="-" value={value('waypoints')} onChange={(e) => edit('waypoints', e.target.value)} />}</Field>
+        {trip.route_check != null && (
+          <div className={`sm:col-span-2 rounded-control px-3 py-2 text-control ${trip.route_check.status === 'FAILED' ? 'bg-warning-bg text-warning-fg' : 'border border-blue-200 bg-soft text-body'}`}>
+            {trip.route_check.status === 'PENDING' && <p className="text-muted">지도 거리 확인 중</p>}
+            {trip.route_check.status === 'OK' && (
+              <>
+                <p className="font-medium text-title tabular-nums">
+                  지도 거리(편도) {trip.route_check.route_km == null ? '-' : `${trip.route_check.route_km.toLocaleString('ko-KR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} km`} · 계기판 {trip.distance_km == null ? '-' : `${formatNumber(trip.distance_km)} km`}
+                </p>
+                {(trip.route_check.origin_label || trip.route_check.destination_label) && (
+                  <p className="mt-0.5 text-control text-muted">
+                    지도에서 찾은 위치: {trip.route_check.origin_label ?? '-'} → {trip.route_check.destination_label ?? '-'}
+                  </p>
+                )}
+              </>
+            )}
+            {trip.route_check.status === 'FAILED' && <p>{trip.route_check.message ?? '지도 거리를 확인하지 못했습니다'}</p>}
+          </div>
+        )}
         <Field label="프로젝트">
           {(id) => <ProjectPicker id={id} disabled={locked} value={currentProject} onChange={changeProject} />}
         </Field>

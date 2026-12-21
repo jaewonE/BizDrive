@@ -14,7 +14,7 @@ import { formatDateTime } from '../../lib/format'
 import { Button, ErrorNote, Loading, PageTitle } from '../../ui'
 import { VEHICLE_KIND } from '../../ui/status'
 
-const POLL_MS = 2000
+const POLL_MS = 1000
 const WATCH_MS = 30_000
 
 function Notice({ tone, children }: { tone: 'success' | 'warning'; children: React.ReactNode }) {
@@ -48,11 +48,8 @@ function TripView({ id }: { id: string }) {
   const trip = useQuery({
     queryKey: ['trip', id],
     queryFn: () => getTrip(id),
-    refetchInterval: (query) => {
-      const data = query.state.data
-      const busy = data && (isAnalyzing(currentPhoto(data, 'DEPARTURE')) || isAnalyzing(currentPhoto(data, 'ARRIVAL')))
-      return busy || Date.now() < watchUntil ? POLL_MS : false
-    },
+    refetchInterval: 1000,
+    refetchIntervalInBackground: false,
   })
   const watching = watchUntil > now
   useEffect(() => {
@@ -93,7 +90,7 @@ function TripView({ id }: { id: string }) {
   })
 
   if (trip.isPending) return <Loading />
-  if (trip.isError) return <ErrorNote error={trip.error} onRetry={() => trip.refetch()} />
+  if (!trip.data) return <ErrorNote error={trip.error} onRetry={() => trip.refetch()} />
   const t = trip.data
 
   const errorIssue = t.issues.find((i) => i.severity === 'ERROR')
@@ -114,7 +111,7 @@ function TripView({ id }: { id: string }) {
           <div className="flex flex-col items-end gap-1">
             {confirmed
               ? <Button disabled={review.isPending} onClick={() => review.mutate('REOPEN')}>{review.isPending ? '처리 중' : '확인 취소'}</Button>
-              : <Button variant="primary" disabled={blocker != null || review.isPending} onClick={() => review.mutate('CONFIRM')}>{review.isPending ? '확인 중' : '확인'}</Button>}
+              : <Button variant="primary" large disabled={blocker != null || review.isPending} onClick={() => review.mutate('CONFIRM')}>{review.isPending ? '확인 중' : '확인'}</Button>}
             {!confirmed && blocker && <p className="max-w-80 text-right text-control text-danger-fg">{blocker}</p>}
           </div>
         }>
@@ -123,7 +120,7 @@ function TripView({ id }: { id: string }) {
       <div className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-2 text-label">
         <TripBadges trip={t} />
         <span>{t.employee.name} <span className="text-muted">{t.department}</span></span>
-        <span className="text-muted">{VEHICLE_KIND[t.vehicle.kind]}차량 · {t.vehicle.model} · {formatDateTime(t.started_at)} 출발</span>
+        <span className="text-muted">{VEHICLE_KIND[t.vehicle.kind]}차량 · {t.vehicle.model} · {formatDateTime(t.started_at)} 출발{t.ended_at && ` · ${formatDateTime(t.ended_at)} 도착`}</span>
         {confirmed && t.reviewed_by && <span className="text-muted">{t.reviewed_by.name} · {formatDateTime(t.reviewed_at)} 확인</span>}
       </div>
 
@@ -132,11 +129,11 @@ function TripView({ id }: { id: string }) {
       <IssueList issues={t.issues} />
 
       <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-2">
-        <PhotoPanel trip={t} onWatch={() => { setWatchUntil(Date.now() + WATCH_MS); setNow(Date.now()) }} />
         <div className="flex flex-col gap-6">
-          <ValuesPanel trip={t} report={report} onDirty={setDirty} />
+          <PhotoPanel trip={t} onWatch={() => { setWatchUntil(Date.now() + WATCH_MS); setNow(Date.now()) }} />
           <RefuelPanel trip={t} report={report} />
         </div>
+        <ValuesPanel trip={t} report={report} onDirty={setDirty} />
       </div>
       <div className="mt-6 flex flex-col gap-6">
         <AttemptsPanel trip={t} refetchMs={attemptsPoll} />

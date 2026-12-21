@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Badge, Button, ErrorNote, Field, Input, Loading, Panel, Select, Table } from '../../ui'
 import { seoulDay, seoulIso } from '../../lib/format'
-import { vehicleLabel, useCorporateVehicles, useReservations, type Reservation } from './queries'
+import { reservationState, vehicleLabel, useCorporateVehicles, useReservations, type Reservation } from './queries'
 import { addDays, stamp } from './time'
 
 /** 사원은 내 예약, 관리자는 차량별 현황. 표 안의 버튼은 행 클릭과 분리한다. */
@@ -40,10 +40,10 @@ export function ReservationList({ admin, meId, onOpen, onEdit }: {
             { key: 'start', header: '시작', render: (r) => <span className="whitespace-nowrap">{stamp(r.starts_at)}</span> },
             { key: 'end', header: '종료', render: (r) => <span className="whitespace-nowrap">{stamp(r.ends_at)}</span> },
             { key: 'purpose', header: '목적', render: (r) => r.purpose || '-' },
-            { key: 'status', header: '상태', render: () => <Badge tone="success">예약</Badge> },
+            { key: 'status', header: '상태', render: (r) => { const state = reservationState(r); return <Badge tone={state.tone}>{state.label}</Badge> } },
             { key: 'actions', header: '', render: (r) => (
               <div className="flex justify-end gap-2">
-                {r.employee.id === meId && <Button onClick={(e) => { e.stopPropagation(); onEdit(r) }}>변경</Button>}
+                {(admin || r.employee.id === meId) && <Button onClick={(e) => { e.stopPropagation(); onEdit(r) }}>변경</Button>}
                 <Button variant="danger" onClick={(e) => { e.stopPropagation(); onOpen(r, true) }}>취소</Button>
               </div>
             ) },

@@ -87,7 +87,7 @@ def claim(job_id, dlq=False):
             trips.lock(c, job["trip_id"])
         token = c.execute(
             """UPDATE analysis_job SET status='RUNNING',run_token=gen_random_uuid(),
-        lease_until=now()+interval '90 seconds' WHERE id=%s AND (status='QUEUED' OR
+        lease_until=now()+interval '300 seconds' WHERE id=%s AND (status='QUEUED' OR
         (status='RUNNING' AND lease_until<=now())) RETURNING run_token""",
             (job_id,),
         ).fetchone()
@@ -117,12 +117,12 @@ def claim(job_id, dlq=False):
         return job
 
 
-def complete_job(job_id, run_token, result):
+def complete_job(job_id, run_token, result, crop_key=None):
     with transaction() as c:
-        return finish(c, job_id, run_token, result)
+        return finish(c, job_id, run_token, result, crop_key=crop_key)
 
 
-def finish(c, jid, token, result):
+def finish(c, jid, token, result, crop_key=None):
     target = c.execute(TARGET, (jid,)).fetchone()
     if not target:
         return False
@@ -153,6 +153,8 @@ def finish(c, jid, token, result):
                 a.cost_usd,
             ),
         )
+    if j["photo_id"] and crop_key:
+        c.execute("UPDATE odometer_photo SET crop_key=%s WHERE id=%s", (crop_key, j["photo_id"]))
     if j["kind"] != "INITIAL":
         return True
     status = result.status if result else "NEEDS_CHECK"
@@ -181,11 +183,16 @@ def finish(c, jid, token, result):
     else:
         liters = result.liters if result else None
         amount = result.amount if result else None
-        c.execute(
+        saved = c.execute(
             """UPDATE refuel SET analysis_status=%s,check_reason=%s,ai_liters=%s,ai_amount=%s,
-        ai_card_last4=%s,ai_decided_at=now() WHERE id=%s AND ai_decided_at IS NULL""",
+        ai_card_last4=%s,ai_decided_at=now() WHERE id=%s AND ai_decided_at IS NULL RETURNING id""",
             (status, reason, liters, amount, result.card_last4 if result else None, j["refuel_id"]),
-        )
+        ).fetchone()
+        if saved and status == "RECOGNIZED" and t["status"] != "CANCELLED":
+            c.execute(
+                """UPDATE refuel SET liters=coalesce(liters,%s),amount=coalesce(amount,%s) WHERE id=%s""",
+                (liters, amount, j["refuel_id"]),
+            )
         after.update(refuel_id=j["refuel_id"], ai_liters=liters, ai_amount=amount)
     record(
         c,

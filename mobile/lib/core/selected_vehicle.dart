@@ -13,10 +13,17 @@ final vehiclesProvider = FutureProvider<List<Vehicle>>((ref) async {
 class SelectedVehicle extends Notifier<String?> {
   static const _key = 'vehicle_id';
   @override
-  String? build() => ref.read(preferencesProvider).getString(_key);
+  String? build() {
+    ref.watch(sessionProvider.select((session) => session?.employeeId));
+    return ref.read(preferencesProvider).getString(_key);
+  }
   Future<void> select(String id) async {
     await ref.read(preferencesProvider).setString(_key, id);
     state = id;
+  }
+  Future<void> clear() async {
+    await ref.read(preferencesProvider).remove(_key);
+    state = null;
   }
 }
 

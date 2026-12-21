@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
-import { api, unwrap, type Schemas } from '../../api/client'
+import { useRef, useState } from 'react'
+import { ApiError, api, unwrap, type Schemas } from '../../api/client'
 import { formatNumber, formatWon } from '../../lib/format'
 import { Button, ErrorNote, Field, Input, Modal, Panel, Photo, Select } from '../../ui'
 import { ANALYSIS, CARD } from '../../ui/status'
@@ -14,18 +14,23 @@ function RefuelRow({ refuel, version, locked, report }: { refuel: Schemas['Refue
   const [card, setCard] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const dirty = liters !== null || amount !== null || card !== null
+  const editVersion = useRef<number | null>(null)
+  const beginEdit = () => { if (!dirty) editVersion.current = version }
   const refresh = () => { qc.invalidateQueries({ queryKey: ['trip', refuel.trip_id] }); qc.invalidateQueries({ queryKey: ['trips'] }); qc.invalidateQueries({ queryKey: ['logs', refuel.trip_id] }) }
 
   const save = useMutation({
     mutationFn: () => {
-      const body: Schemas['RefuelValues'] & { version: number } = { version }
+      const body: Schemas['RefuelValues'] & { version: number } = { version: editVersion.current ?? version }
       if (liters !== null) body.liters = liters === '' ? null : Number(liters)
       if (amount !== null) body.amount = amount === '' ? null : Number(amount)
       if (card !== null) body.card_type = (card || null) as Schemas['CardType'] | null
       return unwrap(api.PATCH('/v1/refuels/{refuel_id}', { params: { path: { refuel_id: refuel.id } }, body }))
     },
-    onSuccess: () => { setLiters(null); setAmount(null); setCard(null); refresh() },
-    onError: (e) => { refresh(); report(e) },
+    onSuccess: () => { editVersion.current = null; setLiters(null); setAmount(null); setCard(null); refresh() },
+    onError: (e) => {
+      if (e instanceof ApiError && e.code === 'VERSION_CONFLICT') editVersion.current = null
+      refresh(); report(e)
+    },
   })
   const remove = useMutation({
     mutationFn: () => unwrap(api.DELETE('/v1/refuels/{refuel_id}', { params: { path: { refuel_id: refuel.id }, query: { version } } })),
@@ -40,14 +45,15 @@ function RefuelRow({ refuel, version, locked, report }: { refuel: Schemas['Refue
         {refuel.receipt_url && <Photo url={refuel.receipt_url} alt="영수증" className="size-14" />}
         {refuel.analysis_status && <Badge tone={ANALYSIS[refuel.analysis_status].tone}>{ANALYSIS[refuel.analysis_status].label}</Badge>}
         {ai && <span className="text-control text-muted">AI {refuel.ai_liters != null ? `${formatNumber(refuel.ai_liters)} L` : '-'} / {formatWon(refuel.ai_amount)}</span>}
+        {refuel.ai_card_last4 && <span className="text-control text-muted">카드 끝 {refuel.ai_card_last4}</span>}
       </div>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <Field label="주유량 (L)">{(id) => <Input id={id} inputMode="decimal" className="tabular-nums" disabled={locked} placeholder="-" value={liters ?? (refuel.liters ?? '')} onChange={(e) => setLiters(e.target.value.replace(/[^\d.]/g, ''))} />}</Field>
-        <Field label="금액 (원)">{(id) => <Input id={id} inputMode="numeric" className="tabular-nums" disabled={locked} placeholder="-" value={amount ?? (refuel.amount ?? '')} onChange={(e) => setAmount(e.target.value.replace(/\D/g, ''))} />}</Field>
+        <Field label="주유량 (L)">{(id) => <Input id={id} inputMode="decimal" className="tabular-nums" disabled={locked} placeholder={refuel.ai_liters != null ? `AI ${formatNumber(refuel.ai_liters)}` : '-'} value={liters ?? (refuel.liters ?? '')} onChange={(e) => { beginEdit(); setLiters(e.target.value.replace(/[^\d.]/g, '')) }} />}</Field>
+        <Field label="금액 (원)">{(id) => <Input id={id} inputMode="numeric" className="tabular-nums" disabled={locked} placeholder={refuel.ai_amount != null ? `AI ${formatNumber(refuel.ai_amount)}` : '-'} value={amount ?? (refuel.amount ?? '')} onChange={(e) => { beginEdit(); setAmount(e.target.value.replace(/\D/g, '')) }} />}</Field>
         <Field label="카드">
           {(id) => (
-            <Select id={id} disabled={locked} value={card ?? (refuel.card_type ?? '')} onChange={(e) => setCard(e.target.value)}>
-              <option value="">-</option>
+            <Select id={id} disabled={locked} value={card ?? (refuel.card_type ?? '')} onChange={(e) => { beginEdit(); setCard(e.target.value) }}>
+              <option value="">카드 미선택</option>
               {(Object.keys(CARD) as Schemas['CardType'][]).map((c) => <option key={c} value={c}>{CARD[c]}</option>)}
             </Select>
           )}

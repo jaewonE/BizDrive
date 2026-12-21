@@ -88,7 +88,7 @@ def analyze_receipt(image: bytes, ctx: AnalysisContext) -> ReceiptResult:
         texts = [it.text for it in engine.read(photo.array()) if it.score >= 0.8]
         totals = find_totals(texts)
         card = find_card_last4(texts)
-    except Exception as e:  # noqa: BLE001 - OCR가 실패해도 terra로 넘긴다
+    except Exception as e:  # noqa: BLE001 - OCR가 실패해도 VLM으로 넘긴다
         attempts.append(Attempt("CPU_OCR", name, "ERROR", _ms(started), type(e).__name__))
     else:
         if totals:
@@ -98,21 +98,22 @@ def analyze_receipt(image: bytes, ctx: AnalysisContext) -> ReceiptResult:
             return ReceiptResult("RECOGNIZED", liters, amount, card, None, attempts)
         attempts.append(Attempt("CPU_OCR", name, "ESCALATED", _ms(started), "checksum"))
 
-    run, model = vlm.run_terra(photo.jpeg(), PROMPT, "receipt", SCHEMA, ctx.vlm_allowed)
+    run, model = vlm.run_vlm(photo.jpeg(vlm.IMAGE_SIDE), PROMPT, "receipt", SCHEMA, ctx.vlm_allowed)
     if run.status != "ok":
         reason: CheckReason = {"disabled": "VLM_DISABLED", "limit": "LIMIT_REACHED", "error": "SYSTEM_ERROR"}[run.status]
         return _check(reason, attempts + run.attempts(model), card=card)
 
-    d = run.data or {}
+    d = run.data if isinstance(run.data, dict) else {}
     liters, amount, price = d.get("liters"), d.get("amount"), d.get("unit_price")
     liters = float(liters) if isinstance(liters, (int, float)) and not isinstance(liters, bool) and liters > 0 else None
     amount = amount if isinstance(amount, int) and not isinstance(amount, bool) and amount > 0 else None
+    price = price if isinstance(price, (int, float)) and not isinstance(price, bool) else None
     card = _last4(d.get("card_last4")) or card
     raw = {"liters": liters, "unit_price": price, "amount": amount, "card_last4": card}
-    if not d.get("readable") or liters is None or amount is None:
+    if d.get("readable") is not True or liters is None or amount is None:
         return _check("UNREADABLE", attempts + run.attempts(model, "REJECTED", "UNREADABLE", raw=raw),
                       liters, amount, card)
-    if isinstance(price, int) and abs(liters * price - amount) > TOLERANCE_WON:
+    if price is not None and abs(liters * price - amount) > TOLERANCE_WON:
         return _check("WEAK_EVIDENCE", attempts + run.attempts(model, "REJECTED", "WEAK_EVIDENCE", raw=raw),
                       liters, amount, card)
     return ReceiptResult("RECOGNIZED", liters, amount, card, None,

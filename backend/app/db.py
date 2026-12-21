@@ -1,4 +1,4 @@
-"""DB 연결. 요청마다 새로 열고 닫는다. 열린 연결이 남으면 Aurora가 자동으로 멈추지 않는다."""
+"""DB 연결. 요청마다 새로 열고 닫는다."""
 from collections.abc import Iterator
 from contextlib import contextmanager
 
@@ -16,13 +16,6 @@ class DbWaking(Exception):
 
 def _connect() -> psycopg.Connection:
     s = get_settings()
-    if s.db_auth == "iam":
-        import boto3
-        token = boto3.client("rds", region_name=s.aws_region).generate_db_auth_token(
-            DBHostname=s.db_host, Port=5432, DBUsername=s.db_user)
-        return psycopg.connect(host=s.db_host, port=5432, user=s.db_user, password=token, dbname=s.db_name,
-                               sslmode="verify-full", sslrootcert=s.db_ca_bundle,
-                               connect_timeout=CONNECT_TIMEOUT_S, row_factory=dict_row)
     return psycopg.connect(s.database_url, connect_timeout=CONNECT_TIMEOUT_S, row_factory=dict_row)
 
 

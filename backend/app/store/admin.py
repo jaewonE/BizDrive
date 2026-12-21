@@ -12,6 +12,7 @@ SETTING_DEFAULTS = {
     "fuel_unit_price": 190,
     "maintenance_due_soon_ratio": 0.9,
     "daily_vlm_call_limit": 300,
+    "route_tolerance_km": 50,
 }
 
 
@@ -75,6 +76,9 @@ def get_settings(conn: psycopg.Connection) -> dict:
         "daily_vlm_call_limit": int(
             stored.get("daily_vlm_call_limit", SETTING_DEFAULTS["daily_vlm_call_limit"])
         ),
+        "route_tolerance_km": int(
+            stored.get("route_tolerance_km", SETTING_DEFAULTS["route_tolerance_km"])
+        ),
     }
 
 
@@ -97,6 +101,14 @@ def put_settings(
             """,
             (key, Json(values[key])),
         )
+    if after.keys() & {"route_tolerance_km", "max_distance_km_per_day"}:
+        # 경고는 저장할 때 계산해 두므로 기준이 바뀌면 이미 있는 운행도 다시 계산한다.
+        from app.store import trips
+
+        for row in conn.execute(
+            "SELECT DISTINCT ON (vehicle_id) id FROM trip WHERE status != 'CANCELLED' ORDER BY vehicle_id"
+        ).fetchall():
+            trips.refresh(conn, row["id"])
     if before or after:
         audit.record(
             conn,

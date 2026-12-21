@@ -8,6 +8,7 @@ from app.config import get_settings
 from app.db import transaction
 from app.errors import ApiError
 from app.ports import ExternalExpenseCategory, MasterData
+from app.store.maintenance_defaults import ensure_policy
 
 log = logging.getLogger(__name__)
 TTL_S = 600
@@ -46,6 +47,8 @@ def import_corporate_vehicles(source: MasterData) -> int:
                 (v.plate_no, v.model, v.plate_no),
             )
             added += cur.rowcount
+        for v in source.corporate_vehicles():
+            ensure_policy(conn, v.model)
     return added
 
 

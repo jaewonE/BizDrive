@@ -5,11 +5,11 @@ from uuid import UUID
 from fastapi import APIRouter, Query, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
-from app import sync
+from app import route_check, sync
 from app.adapters import get_queue
 from app.api.deps import AdminUser, CurrentUser
 from app.db import transaction
-from app.store import jobs, trips
+from app.store import jobs, reservations, routes, trips
 
 router = APIRouter(prefix="/v1", tags=["trip"])
 Money = Annotated[int, Field(ge=0, le=2147483647, strict=True)]
@@ -89,9 +89,13 @@ def send(ids):
 
 @router.post("/trips", operation_id="startTrip", status_code=201)
 def start_trip(body: Start, user: CurrentUser, response: Response):
-    with transaction() as c:
-        row, response.status_code = trips.start(c, user, body)
-        return {"trip": trips.detail(c, body.id), "upload": trips.upload(row)}
+    def work():
+        with transaction() as c:
+            row, status = trips.start(c, user, body)
+            return status, {"trip": trips.detail(c, body.id), "upload": trips.upload(row)}
+
+    response.status_code, result = reservations.retry_on_conflict(work, reservations.busy_start)
+    return result
 
 
 @router.get("/trips", operation_id="listTrips")
@@ -133,16 +137,22 @@ def get_trip(trip_id: UUID, user: CurrentUser):
     with transaction() as c:
         trips.lock(c, trip_id, user)
         ids = jobs.recover_uploads(c, trip_id) + jobs.recover(c, [trip_id])
+        need_route = routes.recover_pending(c, trip_id)
         result = trips.detail(c, trip_id)
     send(ids)
+    if need_route:
+        route_check.submit(trip_id)
     return result
 
 
 @router.patch("/trips/{trip_id}", operation_id="updateTrip")
 def update_trip(trip_id: UUID, user: CurrentUser, body: Patch):
     with transaction() as c:
-        trips.patch(c, trip_id, user, body)
-        return trips.detail(c, trip_id)
+        need_route = trips.patch(c, trip_id, user, body)
+        result = trips.detail(c, trip_id)
+    if need_route:
+        route_check.submit(trip_id)
+    return result
 
 
 @router.delete("/trips/{trip_id}", operation_id="cancelTrip", status_code=204)
@@ -150,6 +160,7 @@ def cancel_trip(trip_id: UUID, user: CurrentUser, version: int):
     with transaction() as c:
         t = trips.lock(c, trip_id, user)
         trips.writable(t, user, version)
+        routes.clear(c, trip_id)
         trips.change(c, t, user, "trip.cancel", {"status": "CANCELLED"})
     return Response(status_code=204)
 

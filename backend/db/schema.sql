@@ -106,8 +106,10 @@ CREATE TABLE odometer_photo (
   ai_value_km      integer CHECK (ai_value_km > 0),    -- 최초 AI 인식값. 한 번 정해지면 불변
   ai_engine        text,
   ai_decided_at    timestamptz,                        -- 값이 NULL이어도 최초 판정 시각은 남긴다
+  crop_key         text,                               -- 주행거리 부분만 자른 사진. 위치를 모르면 NULL
   created_at       timestamptz NOT NULL DEFAULT now()
 );
+CREATE UNIQUE INDEX IF NOT EXISTS uq_trip_vehicle_in_progress ON trip(vehicle_id) WHERE status = 'IN_PROGRESS';
 CREATE UNIQUE INDEX uq_photo_current ON odometer_photo (trip_id, phase) WHERE is_current;
 CREATE INDEX ix_photo_sha ON odometer_photo (sha256);
 
@@ -214,12 +216,29 @@ CREATE TABLE validation_issue (                        -- 지금 유효한 경�
   PRIMARY KEY (trip_id, code)
 );
 
+CREATE TABLE route_estimate (            -- 카카오 지도 거리. 주소가 바뀌면 route_key가 달라져 다시 구한다
+  trip_id            uuid PRIMARY KEY REFERENCES trip(id),
+  route_key          text NOT NULL,
+  status             text NOT NULL CHECK (status IN ('PENDING','OK','FAILED')),
+  route_km           numeric(7,1) CHECK (route_km >= 0),
+  origin_label       text,
+  destination_label  text,
+  message            text,
+  updated_at         timestamptz NOT NULL DEFAULT now()
+);
+
 CREATE TABLE maintenance_item (
   id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   vehicle_id   uuid NOT NULL REFERENCES vehicle(id),
-  kind         text NOT NULL CHECK (kind IN ('ENGINE_OIL','TIRE')),
-  interval_km  integer CHECK (interval_km > 0),        -- NULL이면 이력만 있고 주기는 미설정(NOT_SET)
+  kind         text NOT NULL CHECK (kind IN ('ENGINE_OIL','AIR_CLEANER','CABIN_FILTER','BRAKE_OIL','TIRE')),
+  interval_km  integer CHECK (interval_km > 0),        -- 차량에 직접 정한 주기. NULL이면 차종 정책의 주기를 따른다
   UNIQUE (vehicle_id, kind)
+);
+CREATE TABLE maintenance_policy (                      -- 차종별로 관리할 소모품과 기본 주기
+  model        text NOT NULL,
+  kind         text NOT NULL CHECK (kind IN ('ENGINE_OIL','AIR_CLEANER','CABIN_FILTER','BRAKE_OIL','TIRE')),
+  interval_km  integer NOT NULL CHECK (interval_km > 0),
+  PRIMARY KEY (model, kind)
 );
 CREATE TABLE maintenance_record (
   id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -254,7 +273,8 @@ INSERT INTO app_setting (key, value) VALUES
   ('max_distance_km_per_day', '1000'),
   ('fuel_unit_price', '190'),
   ('maintenance_due_soon_ratio', '0.9'),
-  ('daily_vlm_call_limit', '300');
+  ('daily_vlm_call_limit', '300'),
+  ('route_tolerance_km', '50');
 
 -- 하루 한도. 그날 첫 호출에는 행이 없으므로 UPDATE가 아니라 아래 한 문장으로 호출권을 얻는다.
 --   INSERT INTO daily_usage (day, engine, calls)

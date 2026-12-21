@@ -102,6 +102,7 @@ class _RefuelTileState extends State<RefuelTile> {
       children.addAll([
         StatusBadge(_suggested ? '확인 필요' : '직접 입력', tone: Tone.warning),
         if (_suggested) const Padding(padding: EdgeInsets.only(top: 8), child: Text('읽은 값입니다. 맞는지 확인하고 저장하세요', style: AppText.control)),
+        if (_r.aiCardLast4 != null) Padding(padding: const EdgeInsets.only(top: 4), child: Text('카드 끝 ${_r.aiCardLast4}', style: AppText.control)),
         const SizedBox(height: 16),
         Labeled(label: '주유량 (L)', child: TextField(
           controller: _liters, enabled: !widget.readOnly, onChanged: (_) => setState(() {}),

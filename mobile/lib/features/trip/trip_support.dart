@@ -144,11 +144,55 @@ final reservationVehicleProvider = FutureProvider.autoDispose<String?>((ref) asy
 /// 이 앱을 연 뒤 사용자가 직접 고른 차량. 예약 차량보다 우선한다.
 class ManualVehicle extends Notifier<String?> {
   @override
-  String? build() => null;
+  String? build() {
+    ref.watch(sessionProvider.select((session) => session?.employeeId));
+    return null;
+  }
   void choose(String id) => state = id;
+  void clear() => state = null;
 }
 
 final manualVehicleProvider = NotifierProvider<ManualVehicle, String?>(ManualVehicle.new);
+
+/// 이동 단계에 들어간 운행 id를 기기에 보관한다. 완료·취소된 운행 id는 정리한다.
+class MovingTripsNotifier extends Notifier<Set<String>> {
+  static const _key = 'moving_trip_ids';
+
+  @override
+  Set<String> build() {
+    ref.watch(sessionProvider.select((session) => session?.employeeId));
+    final prefs = ref.watch(preferencesProvider);
+    return (prefs.getStringList(_key) ?? const <String>[]).toSet();
+  }
+
+  Future<void> markMoving(String tripId) async {
+    if (state.contains(tripId)) return;
+    final next = {...state, tripId};
+    state = next;
+    await ref.read(preferencesProvider).setStringList(_key, next.toList());
+  }
+
+  Future<void> unmarkMoving(String tripId) async {
+    if (!state.contains(tripId)) return;
+    final next = {...state}..remove(tripId);
+    state = next;
+    await ref.read(preferencesProvider).setStringList(_key, next.toList());
+  }
+
+  Future<void> prune(Iterable<Trip> trips) async {
+    if (state.isEmpty) return;
+    final finished = {
+      for (final t in trips)
+        if (!t.inProgress || t.status == 'CANCELLED' || t.confirmed) t.id,
+    };
+    if (!state.any(finished.contains)) return;
+    final next = state.where((id) => !finished.contains(id)).toSet();
+    state = next;
+    await ref.read(preferencesProvider).setStringList(_key, next.toList());
+  }
+}
+
+final movingTripsProvider = NotifierProvider<MovingTripsNotifier, Set<String>>(MovingTripsNotifier.new);
 
 final projectsProvider = FutureProvider.autoDispose.family<List<Project>, String>((ref, query) async {
   final trimmed = query.trim();

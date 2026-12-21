@@ -1,5 +1,5 @@
 from datetime import UTC, datetime
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from fastapi.testclient import TestClient
 
@@ -23,8 +23,9 @@ def _seed_base():
             (f"E-{uuid4().hex[:6]}", "직원B", "영업팀"),
         ).fetchone()["id"]
         corp_id = conn.execute(
-            "INSERT INTO vehicle (kind, plate_no, model) VALUES ('CORPORATE', %s, '카니발') RETURNING id",
-            (f"11가{uuid4().int % 9000 + 1000}",),
+            # 제조사를 알 수 없는 차종이라야 다른 시험의 권장 정책 채우기에 걸리지 않는다
+            "INSERT INTO vehicle (kind, plate_no, model) VALUES ('CORPORATE', %s, %s) RETURNING id",
+            (f"11가{uuid4().int % 9000 + 1000}", f"시험차종{uuid4().hex[:6]}"),
         ).fetchone()["id"]
         personal_id = conn.execute(
             "INSERT INTO vehicle (kind, plate_no, model, owner_id) "
@@ -97,6 +98,7 @@ def test_employee_forbidden_on_all_a3_endpoints():
                 "fuel_unit_price": 190,
                 "maintenance_due_soon_ratio": 0.9,
                 "daily_vlm_call_limit": 300,
+                "route_tolerance_km": 50,
             },
         ),
     ]
@@ -295,6 +297,7 @@ def test_analysis_metrics_and_settings_and_logs():
                 WHEN 'fuel_unit_price' THEN '190'::jsonb
                 WHEN 'maintenance_due_soon_ratio' THEN '0.9'::jsonb
                 WHEN 'daily_vlm_call_limit' THEN '300'::jsonb
+                WHEN 'route_tolerance_km' THEN '50'::jsonb
             END
             """
         )
@@ -352,3 +355,73 @@ def test_analysis_metrics_and_settings_and_logs():
     assert len(logs) >= 1
     assert logs[0]["action"] == "settings.update"
     assert logs[0]["after"] == {"maintenance_due_soon_ratio": 0.85, "daily_vlm_call_limit": 200}
+
+    assert s0["route_tolerance_km"] == 50
+    s2 = client.put("/v1/admin/settings", json={**updated, "route_tolerance_km": 0}, headers=headers)
+    assert s2.status_code == 200 and s2.json()["route_tolerance_km"] == 0
+    assert client.put("/v1/admin/settings", json={**updated, "route_tolerance_km": -1}, headers=headers).status_code == 422
+    client.put("/v1/admin/settings", json=updated, headers=headers)
+
+
+def test_maintenance_policy_by_model():
+    _, _, _, _, admin_token, emp_token = _seed_base()
+    model = f"시험차종{uuid4().hex[:6]}"
+    with transaction() as conn:
+        vehicle_id = conn.execute(
+            "INSERT INTO vehicle (kind, plate_no, model) VALUES ('CORPORATE', %s, %s) RETURNING id",
+            (f"33다{uuid4().int % 9000 + 1000}", model),
+        ).fetchone()["id"]
+    client = TestClient(app)
+    headers = _auth(admin_token)
+
+    def mine():
+        rows = client.get("/v1/admin/maintenance", headers=headers).json()
+        return {row["kind"]: row for row in rows if row["vehicle"]["id"] == str(vehicle_id)}
+
+    # 정책이 없으면 정비 항목도 없다. 차종은 정책 목록에 빈 채로 나온다
+    assert mine() == {}
+    policies = client.get("/v1/admin/maintenance/policies", headers=headers).json()
+    assert {"model": model, "vehicle_count": 1, "items": []} in policies
+
+    r = client.put(
+        "/v1/admin/maintenance/policies",
+        json={"model": model, "items": [
+            {"kind": "BRAKE_OIL", "interval_km": 40000},
+            {"kind": "ENGINE_OIL", "interval_km": 10000},
+        ]},
+        headers=headers,
+    )
+    assert r.status_code == 200
+    assert [item["kind"] for item in r.json()["items"]] == ["ENGINE_OIL", "BRAKE_OIL"]
+    assert set(mine()) == {"ENGINE_OIL", "BRAKE_OIL"}
+    assert mine()["ENGINE_OIL"]["interval_km"] == 10000
+    assert mine()["ENGINE_OIL"]["state"] == "OK"
+
+    # 차량에 직접 정한 주기가 정책보다 우선한다
+    r = client.put(f"/v1/admin/maintenance/{vehicle_id}/ENGINE_OIL", json={"interval_km": 7000}, headers=headers)
+    assert r.json()["interval_km"] == 7000
+    assert mine()["BRAKE_OIL"]["interval_km"] == 40000
+
+    # 정책에서 빼도 교체 이력이 있는 항목은 남는다
+    client.post(
+        f"/v1/admin/maintenance/{vehicle_id}/BRAKE_OIL/records",
+        json={"replaced_on": "2026-12-01", "odometer_km": 5000},
+        headers=headers,
+    )
+    client.put("/v1/admin/maintenance/policies", json={"model": model, "items": []}, headers=headers)
+    assert set(mine()) == {"ENGINE_OIL", "BRAKE_OIL"}  # ENGINE_OIL은 직접 정한 주기, BRAKE_OIL은 이력이 있어 남는다
+    assert mine()["BRAKE_OIL"]["interval_km"] is None
+    assert mine()["BRAKE_OIL"]["state"] == "NOT_SET"
+
+    dup = client.put(
+        "/v1/admin/maintenance/policies",
+        json={"model": model, "items": [{"kind": "TIRE", "interval_km": 1}, {"kind": "TIRE", "interval_km": 2}]},
+        headers=headers,
+    )
+    assert dup.status_code == 422
+    unknown = client.put("/v1/admin/maintenance/policies", json={"model": "없는차종", "items": []}, headers=headers)
+    assert unknown.status_code == 404
+    assert client.put("/v1/admin/maintenance/policies", json={"model": model, "items": []}, headers=_auth(emp_token)).status_code == 403
+    policy_id = uuid5(NAMESPACE_URL, f"maintenance_policy:{model}")
+    logs = client.get(f"/v1/admin/logs?entity=maintenance_policy&entity_id={policy_id}", headers=headers).json()
+    assert len(logs) == 2

@@ -13,9 +13,10 @@ export function AttemptsPanel({ trip, refetchMs }: { trip: TripDetail; refetchMs
       queryKey: ['attempts', photo.id],
       queryFn: () => unwrap(api.GET('/v1/photos/{photo_id}/attempts', { params: { path: { photo_id: photo.id } } })),
       refetchInterval: refetchMs,
+      refetchIntervalInBackground: false,
     })),
   })
-  const failed = results.find((r) => r.isError)
+  const failed = results.find((r) => r.isError && !r.data)
   const loading = results.some((r) => r.isPending)
   const rows: Row[] = results
     .flatMap((r, i) => (r.data ?? []).map((a) => ({ ...a, photoId: trip.photos[i].id, phase: trip.photos[i].phase, current: trip.photos[i].is_current })))

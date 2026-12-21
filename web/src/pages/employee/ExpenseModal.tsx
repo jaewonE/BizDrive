@@ -4,7 +4,7 @@ import { api, unwrap, type Schemas } from '../../api/client'
 import { ProjectPicker } from '../../features/master/ProjectPicker'
 import { useExpenseCategories, type Project } from '../../features/master/queries'
 import { isVersionConflict } from '../../features/reservations/queries'
-import { formatDate } from '../../lib/format'
+import { EMPTY, formatDate, formatKm } from '../../lib/format'
 import { Button, Field, Input, Modal, Select } from '../../ui'
 
 type Trip = Schemas['Trip']
@@ -116,6 +116,9 @@ export function ExpenseModal({ trip, onClose, onSaved }: { trip: Trip; onClose: 
         {!locked && <Button variant="primary" disabled={save.isPending} onClick={submit}>{save.isPending ? '저장 중' : '저장'}</Button>}
       </>}>
       <form className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); if (!locked) submit() }}>
+        <p className="text-control text-muted tabular-nums">
+          {base.origin ?? EMPTY} → {base.destination ?? EMPTY} · {formatKm(base.distance_km)}
+        </p>
         {locked && <p role="status" className="rounded-control bg-warning-bg px-4 py-3 text-control text-warning-fg">확인된 기록은 수정할 수 없습니다</p>}
         {notice && <p role="status" className="rounded-control bg-warning-bg px-4 py-3 text-control text-warning-fg">{notice}</p>}
         <fieldset disabled={locked || save.isPending} className="grid grid-cols-1 gap-4 sm:grid-cols-2">

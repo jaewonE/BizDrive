@@ -19,6 +19,15 @@ import 'trip_support.dart';
 
 const _departure = 'DEPARTURE', _arrival = 'ARRIVAL';
 
+enum _TripStage {
+  route(1),
+  moving(2),
+  arrival(3);
+
+  const _TripStage(this.stepIndex);
+  final int stepIndex;
+}
+
 class TripDetailScreen extends ConsumerStatefulWidget {
   const TripDetailScreen({super.key, required this.tripId});
   final String tripId;
@@ -31,13 +40,13 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> with Widget
   final _origin = TextEditingController();
   final _destination = TextEditingController();
   final _document = TextEditingController();
-  final _projectText = TextEditingController();
   final _departureOdo = TextEditingController();
   final _arrivalOdo = TextEditingController();
   final _fuel = TextEditingController();
   final _toll = TextEditingController();
   final _waypoints = <TextEditingController>[];
   final _dirty = <String>{};
+  final _replacedPhotoId = <String, String>{};
 
   late final OutboxController _outbox;
   Trip? _trip;
@@ -70,7 +79,7 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> with Widget
     _save?.cancel();
     if (_dirty.isNotEmpty) unawaited(_flush());
     unawaited(_outbox.drain());
-    for (final c in [_origin, _destination, _document, _projectText, _departureOdo, _arrivalOdo, _fuel, _toll, ..._waypoints]) {
+    for (final c in [_origin, _destination, _document, _departureOdo, _arrivalOdo, _fuel, _toll, ..._waypoints]) {
       c.dispose();
     }
     super.dispose();
@@ -148,7 +157,6 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> with Widget
       } else {
         _project = trip?.project;
       }
-      _projectText.text = _project == null ? '' : '${_project!.code} ${_project!.name}';
     }
     for (final key in ['departure_odo_km', 'arrival_odo_km']) {
       if (_dirty.contains(key)) continue;
@@ -180,8 +188,16 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> with Widget
         _trip = trip;
         _error = null;
         _loaded = true;
+        for (final phase in [_departure, _arrival]) {
+          if (_replacedPhotoId[phase] != null && trip.photo(phase)?.id != _replacedPhotoId[phase]) {
+            _replacedPhotoId.remove(phase);
+          }
+        }
         _sync();
       });
+      if (!trip.inProgress || trip.status == 'CANCELLED' || trip.confirmed) {
+        unawaited(ref.read(movingTripsProvider.notifier).unmarkMoving(trip.id));
+      }
       unawaited(_fillOrigin());
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -221,12 +237,12 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> with Widget
   bool get _needsPoll {
     final trip = _trip;
     if (trip == null) return false;
+    if (trip.routeCheck?.isPending ?? false) return true;
     for (final phase in [_departure, _arrival]) {
       final p = trip.photo(phase);
-      final km = phase == _departure ? trip.departureOdoKm : trip.arrivalOdoKm;
-      if (p != null && km == null && (p.isReading || p.status == 'AWAITING_UPLOAD')) return true;
+      if (p != null && (p.isReading || p.status == 'AWAITING_UPLOAD')) return true;
     }
-    return false;
+    return trip.refuels.any((r) => r.isReading);
   }
 
   /// 처음 10초는 1초, 60초까지는 3초 간격. 그 뒤에는 멈추고 당겨서 새로 고친다.
@@ -324,7 +340,6 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> with Widget
     if (result == null || !mounted) return;
     setState(() {
       _project = result.project;
-      _projectText.text = result.project == null ? '' : '${result.project!.code} ${result.project!.name}';
     });
     _changed('project_id');
   }
@@ -345,11 +360,15 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> with Widget
 
   Future<void> _photo(String phase, PhotoSource source) async {
     try {
+      final oldPhotoId = _trip?.photo(phase)?.id;
       final done = await TripCapture(ref).photo(
-        tripId: _id, phase: phase, source: source, serverVersion: _version, serverHasPhoto: _trip?.photo(phase) != null);
+        tripId: _id, phase: phase, source: source, serverVersion: _version, serverHasPhoto: oldPhotoId != null);
       if (done && mounted) {
         _pollElapsed = Duration.zero;
-        setState(() => _pollStopped = false);
+        setState(() {
+          _pollStopped = false;
+          if (oldPhotoId != null) _replacedPhotoId[phase] = oldPhotoId;
+        });
         _schedulePoll();
       }
     } on PhotoRejected catch (e) {
@@ -362,6 +381,8 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> with Widget
   Future<void> _receipt(PhotoSource source) async {
     try {
       await TripCapture(ref).receipt(tripId: _id, source: source, serverVersion: _version);
+      _pollElapsed = Duration.zero;
+      _schedulePoll();
     } on PhotoRejected catch (e) {
       _notify('$e');
     } on PlatformException {
@@ -390,6 +411,63 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> with Widget
 
   void _close() => context.canPop() ? context.pop() : context.go('/trip');
 
+  Future<void> _startMoving() async {
+    await _flush();
+    await ref.read(movingTripsProvider.notifier).markMoving(_id);
+  }
+
+  Future<void> _backToRoute() async {
+    await ref.read(movingTripsProvider.notifier).unmarkMoving(_id);
+  }
+
+  /// 입력한 값을 바로 보내고 같은 화면에서 거리와 경고를 새로 받는다. 화면은 닫지 않는다.
+  Future<void> _saveNow() async {
+    await _flush();
+    await _outbox.drain();
+    _pollElapsed = Duration.zero;
+    await _load(silent: true);
+  }
+
+  /// 도착까지 입력한 뒤에도 운행 정보 화면에 머문다. 저장 결과(거리·경고)를 같은 화면에서 보여 준다.
+  Future<void> _finishAndStay() async {
+    await _saveNow();
+    if (mounted) _notify('저장했습니다');
+  }
+
+  String? _routeBlockReason(OutboxData queue) {
+    final depKm = _odo('departure_odo_km');
+    if (depKm == null || depKm < 1) {
+      final photo = _trip?.photo(_departure);
+      final local = queue.photoItem(_id, _departure);
+      final needsManual = local == null && photo != null && !photo.isReading && photo.status != 'AWAITING_UPLOAD';
+      return needsManual ? '출발 ODO를 입력하세요' : '출발 사진을 읽는 중입니다';
+    }
+    if (_origin.text.trim().isEmpty || _destination.text.trim().isEmpty) {
+      return '출발지와 목적지를 입력하세요';
+    }
+    return null;
+  }
+
+  String? _arrivalBlockReason(OutboxData queue) {
+    final arrKm = _odo('arrival_odo_km');
+    if (arrKm == null || arrKm < 1) {
+      final photo = _trip?.photo(_arrival);
+      final local = queue.photoItem(_id, _arrival);
+      final needsManual = local == null && photo != null && !photo.isReading && photo.status != 'AWAITING_UPLOAD';
+      return needsManual ? '도착 ODO를 입력하세요' : '도착 사진을 읽는 중입니다';
+    }
+    return null;
+  }
+
+  String _routeSummary() {
+    final stops = [
+      if (_origin.text.trim().isNotEmpty) _origin.text.trim(),
+      for (final c in _waypoints) if (c.text.trim().isNotEmpty) c.text.trim(),
+      if (_destination.text.trim().isNotEmpty) _destination.text.trim(),
+    ];
+    return stops.isEmpty ? '-' : stops.join(' → ');
+  }
+
   // ───────── 화면 ─────────
 
   @override
@@ -404,6 +482,7 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> with Widget
       }
     });
     final queue = ref.watch(outboxProvider);
+    final movingIds = ref.watch(movingTripsProvider);
     final hasLocal = _startItem != null;
     final Widget body;
     if (!_loaded && !hasLocal) {
@@ -413,57 +492,188 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> with Widget
         ErrorNote(_error ?? '운행을 찾을 수 없습니다', onRetry: _load),
       ]);
     } else {
-      body = _content(queue);
+      body = _content(queue, movingIds.contains(_id));
     }
     return Scaffold(appBar: AppBar(title: const Text('운행 정보')), body: body);
   }
 
-  Widget _content(OutboxData queue) {
+  Widget _content(OutboxData queue, bool isMoving) {
     final problems = queue.problems(_id);
     final waiting = queue.forTrip(_id).where((i) => i.status == OutboxStatus.queued).toList();
     final connectionNote = waiting.map((i) => i.error).whereType<String>().firstOrNull;
-    final arrivalPending = !_arrivalRegistered && !_readOnly && (_trip?.inProgress ?? true);
-    return PageBody(
-      onRefresh: _refresh,
-      bottom: arrivalPending
-          ? Column(mainAxisSize: MainAxisSize.min, children: [
-              FilledButton.icon(
-                onPressed: () => _photo(_arrival, PhotoSource.camera), icon: const Icon(Icons.photo_camera_outlined, size: 24),
-                label: const Text('도착 사진 찍기')),
-              const SizedBox(height: 12),
-              SecondaryButton(label: '사진 선택', icon: Icons.photo_library_outlined, onPressed: () => _photo(_arrival, PhotoSource.gallery)),
-            ])
-          : FilledButton(onPressed: _close, child: const Text('완료')),
-      children: [
-        if (_error != null) ...[ErrorNote(_error!, onRetry: _load), const SizedBox(height: 12)],
-        if (_readOnly) ...[
+    final banners = <Widget>[
+      if (_error != null) ...[ErrorNote(_error!, onRetry: _load), const SizedBox(height: 12)],
+      for (final p in problems) ...[OutboxProblemTile(p), const SizedBox(height: 12)],
+      if (waiting.isNotEmpty) ...[
+        Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+          StatusBadge(waiting.any((i) => i.photo != null) ? '사진 전송 대기' : '저장 대기', tone: Tone.warning),
+          if (connectionNote != null) Text(connectionNote, style: AppText.control),
+        ]),
+        const SizedBox(height: 12),
+      ],
+    ];
+
+    if (_readOnly) {
+      return PageBody(
+        onRefresh: _refresh,
+        bottom: FilledButton(onPressed: _close, child: const Text('완료')),
+        children: [
           const Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
             StatusBadge('확인된 기록', tone: Tone.success), Text('관리자만 고칠 수 있습니다', style: AppText.control)]),
           const SizedBox(height: 12),
+          ...banners,
+          _photoPanel(_departure, '출발 사진', queue),
+          const SizedBox(height: sectionGap),
+          _form(),
+          if (_arrivalRegistered) ...[
+            const SizedBox(height: sectionGap),
+            _photoPanel(_arrival, '도착 사진', queue),
+            const SizedBox(height: sectionGap),
+            _summary(),
+            const SizedBox(height: sectionGap),
+            if (_personal) _expensePanel() else _refuelPanel(queue),
+          ],
+          const SizedBox(height: 8),
+        ]);
+    }
+
+    final stage = _arrivalRegistered
+        ? _TripStage.arrival
+        : (isMoving ? _TripStage.moving : _TripStage.route);
+
+    return switch (stage) {
+      _TripStage.route => _routeBody(queue, banners),
+      _TripStage.moving => _movingBody(banners),
+      _TripStage.arrival => _arrivalBody(queue, banners),
+    };
+  }
+
+  Widget _routeBody(OutboxData queue, List<Widget> banners) {
+    final reason = _routeBlockReason(queue);
+    return PageBody(
+      onRefresh: _refresh,
+      bottom: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (reason != null) ...[
+            Text(reason, style: AppText.control, textAlign: TextAlign.center),
+            const SizedBox(height: 8),
+          ],
+          FilledButton(
+            onPressed: reason == null ? _startMoving : null,
+            child: const Text('이동 시작'),
+          ),
         ],
-        for (final p in problems) ...[OutboxProblemTile(p), const SizedBox(height: 12)],
-        if (waiting.isNotEmpty) ...[
-          Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
-            StatusBadge(waiting.any((i) => i.photo != null) ? '사진 전송 대기' : '저장 대기', tone: Tone.warning),
-            if (connectionNote != null) Text(connectionNote, style: AppText.control),
-          ]),
-          const SizedBox(height: 12),
-        ],
+      ),
+      children: [
+        _StepBar(currentIndex: _TripStage.route.stepIndex),
+        const SizedBox(height: 16),
+        ...banners,
         _photoPanel(_departure, '출발 사진', queue),
         if (_pollStopped) const Padding(
           padding: EdgeInsets.only(top: 12), child: Text('판독이 길어지고 있습니다. 아래로 당겨 새로 고치세요', style: AppText.control)),
         const SizedBox(height: sectionGap),
         _form(),
-        if (_arrivalRegistered) ...[
-          const SizedBox(height: sectionGap),
-          _photoPanel(_arrival, '도착 사진', queue),
-          const SizedBox(height: sectionGap),
-          _summary(),
-          const SizedBox(height: sectionGap),
-          if (_personal) _expensePanel() else _refuelPanel(queue),
-        ],
         const SizedBox(height: 8),
-      ]);
+      ],
+    );
+  }
+
+  Widget _movingBody(List<Widget> banners) {
+    return PageBody(
+      onRefresh: _refresh,
+      bottom: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          FilledButton.icon(
+            onPressed: () => _photo(_arrival, PhotoSource.camera),
+            icon: const Icon(Icons.photo_camera_outlined, size: 24),
+            label: const Text('도착 사진 찍기'),
+          ),
+          const SizedBox(height: 12),
+          SecondaryButton(
+            label: '사진 선택',
+            icon: Icons.photo_library_outlined,
+            onPressed: () => _photo(_arrival, PhotoSource.gallery),
+          ),
+        ],
+      ),
+      children: [
+        _StepBar(currentIndex: _TripStage.moving.stepIndex),
+        const SizedBox(height: 16),
+        ...banners,
+        _movingSummary(),
+        if (_pollStopped) const Padding(
+          padding: EdgeInsets.only(top: 12), child: Text('판독이 길어지고 있습니다. 아래로 당겨 새로 고치세요', style: AppText.control)),
+        const SizedBox(height: 12),
+        SecondaryButton(label: '출발 정보 수정', onPressed: _backToRoute),
+        const SizedBox(height: 8),
+      ],
+    );
+  }
+
+  Widget _arrivalBody(OutboxData queue, List<Widget> banners) {
+    final reason = _arrivalBlockReason(queue);
+    return PageBody(
+      onRefresh: _refresh,
+      bottom: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (reason != null) ...[
+            Text(reason, style: AppText.control, textAlign: TextAlign.center),
+            const SizedBox(height: 8),
+          ],
+          FilledButton(
+            onPressed: reason == null ? _finishAndStay : null,
+            child: const Text('완료'),
+          ),
+        ],
+      ),
+      children: [
+        _StepBar(currentIndex: _TripStage.arrival.stepIndex),
+        const SizedBox(height: 16),
+        ...banners,
+        _photoPanel(_arrival, '도착 사진', queue),
+        if (_pollStopped) const Padding(
+          padding: EdgeInsets.only(top: 12), child: Text('판독이 길어지고 있습니다. 아래로 당겨 새로 고치세요', style: AppText.control)),
+        const SizedBox(height: sectionGap),
+        _summary(),
+        const SizedBox(height: sectionGap),
+        _form(),
+        const SizedBox(height: sectionGap),
+        if (_personal) _expensePanel() else _refuelPanel(queue),
+        const SizedBox(height: 8),
+      ],
+    );
+  }
+
+  Widget _movingSummary() {
+    final vehicle = _vehicle;
+    Widget row(String label, String value) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Expanded(child: Text(label, style: AppText.label)),
+        const SizedBox(width: 12),
+        Flexible(flex: 2, child: Text(value, textAlign: TextAlign.end, style: AppText.body)),
+      ]),
+    );
+    return Panel(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        const Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+          Text('운행 요약', style: AppText.section),
+          StatusBadge('이동 중', tone: Tone.info),
+        ]),
+        const SizedBox(height: 12),
+        if (vehicle != null) row('차량', '${vehicle.plateNo} · ${vehicle.model}'),
+        row('경로', _routeSummary()),
+        row('출발 ODO', formatKm(_odo('departure_odo_km'))),
+        row('출발 일시', formatDateTime(_time('started_at'))),
+        if (_trip?.routeCheck != null) _routeCheckRow(_trip!.routeCheck!),
+      ]),
+    );
   }
 
   Widget _field(String label, TextEditingController controller, String key, {TextInputType? type, String? suffix, bool digits = false}) =>
@@ -472,7 +682,9 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> with Widget
         inputFormatters: digits ? [FilteringTextInputFormatter.digitsOnly] : null,
         decoration: InputDecoration(suffixText: suffix), onChanged: (_) => _changed(key)));
 
-  Widget _form() => Panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+  Widget _form() {
+    final projectLabel = _project == null ? '' : '${_project!.code} ${_project!.name}';
+    return Panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
     const Text('운행 정보', style: AppText.section),
     const SizedBox(height: 16),
     _field('출발지', _origin, 'origin'),
@@ -495,11 +707,32 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> with Widget
     const SizedBox(height: 16),
     _field('목적지', _destination, 'destination'),
     const SizedBox(height: 16),
-    Labeled(label: '프로젝트', child: TextField(
-      controller: _projectText, readOnly: true, enabled: !_readOnly, onTap: _pickProject,
-      decoration: const InputDecoration(hintText: '선택', suffixIcon: Icon(Icons.expand_more)))),
+    Labeled(
+      label: '프로젝트',
+      child: InkWell(
+        onTap: _readOnly ? null : _pickProject,
+        borderRadius: BorderRadius.circular(12),
+        child: InputDecorator(
+          isEmpty: projectLabel.isEmpty,
+          decoration: InputDecoration(
+            enabled: !_readOnly,
+            hintText: '선택',
+            suffixIcon: const Icon(Icons.expand_more),
+          ),
+          child: Text(
+            projectLabel,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+              color: _readOnly ? AppColors.muted : AppColors.body,
+            ),
+          ),
+        ),
+      ),
+    ),
     if (_personal) ...[const SizedBox(height: 16), _field('업무 문서번호', _document, 'document_no')],
   ]));
+  }
 
   // ───────── 사진과 판독 상태 ─────────
 
@@ -507,7 +740,8 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> with Widget
     final departure = phase == _departure;
     final key = departure ? 'departure_odo_km' : 'arrival_odo_km';
     final controller = departure ? _departureOdo : _arrivalOdo;
-    final photo = _trip?.photo(phase);
+    final serverPhoto = _trip?.photo(phase);
+    final photo = (serverPhoto != null && serverPhoto.id == _replacedPhotoId[phase]) ? null : serverPhoto;
     final local = queue.photoItem(_id, phase);
     final km = _odo(key);
     final editing = departure ? _editDeparture : _editArrival;
@@ -519,7 +753,18 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> with Widget
     return Panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Text(title, style: AppText.section),
       const SizedBox(height: 12),
-      _PhotoView(path: local?.photo?.path, url: photo?.url),
+      _PhotoView(
+        photoId: photo?.id,
+        path: local?.photo?.path,
+        url: photo?.url,
+        cropUrl: photo?.cropUrl,
+        isReading: photo != null && (photo.isReading || photo.status == 'AWAITING_UPLOAD'),
+      ),
+      if (_personal && photo?.uploadedAt != null) ...[
+        const SizedBox(height: 8),
+        Text('촬영 ${photo!.capturedAt == null ? '미확인' : formatDateTime(photo.capturedAt!.toLocal())} · '
+            '업로드 ${formatDateTime(photo.uploadedAt!.toLocal())}', style: AppText.control),
+      ],
       const SizedBox(height: 16),
       if (km != null)
         Wrap(spacing: 12, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
@@ -556,6 +801,8 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> with Widget
         Labeled(label: '${departure ? '출발' : '도착'} ODO', child: TextField(
           controller: controller, keyboardType: TextInputType.number, inputFormatters: [FilteringTextInputFormatter.digitsOnly],
           decoration: InputDecoration(suffixText: 'km', errorText: invalid ? '1 이상의 숫자를 입력하세요' : null), onChanged: (_) => _changed(key))),
+        const SizedBox(height: 12),
+        SecondaryButton(label: '저장', onPressed: invalid || controller.text.trim().isEmpty ? null : _saveNow),
       ],
       if (!_readOnly) ...[
         const SizedBox(height: 16),
@@ -591,6 +838,7 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> with Widget
       row('출발 ODO', formatKm(_odo('departure_odo_km'))),
       row('도착 ODO', formatKm(_odo('arrival_odo_km'))),
       row('거리', formatKm(trip?.distanceKm)),
+      if (trip?.routeCheck != null) _routeCheckRow(trip!.routeCheck!),
       row('출발 일시', formatDateTime(_time('started_at')), onEdit: () => _editTime('started_at')),
       row('도착 일시', formatDateTime(_time('ended_at')), onEdit: () => _editTime('ended_at')),
       if (trip != null && trip.issues.isNotEmpty) ...[
@@ -603,6 +851,22 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> with Widget
             child: Text(issue.message, style: AppText.control.copyWith(color: _tone(issue).foreground)))),
       ],
     ]));
+  }
+
+  Widget _routeCheckRow(RouteCheck routeCheck) {
+    final text = switch (routeCheck.status) {
+      'PENDING' => '지도 거리 확인 중',
+      'OK' => '지도 거리(편도) ${formatRouteKm(routeCheck.routeKm)}',
+      'FAILED' => routeCheck.message ?? '지도 거리를 확인하지 못했습니다',
+      _ => routeCheck.message ?? '지도 거리를 확인하지 못했습니다',
+    };
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Text(
+        text,
+        style: AppText.control.copyWith(color: routeCheck.isFailed ? AppColors.warningFg : AppColors.muted),
+      ),
+    );
   }
 
   Tone _tone(Issue issue) => switch (issue.severity) { 'ERROR' => Tone.danger, 'WARNING' => Tone.warning, _ => Tone.info };
@@ -736,27 +1000,200 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> with Widget
   }
 }
 
-class _PhotoView extends StatelessWidget {
-  const _PhotoView({this.path, this.url});
-  final String? path, url;
+class _StepBar extends StatelessWidget {
+  const _StepBar({required this.currentIndex});
+  final int currentIndex;
+
+  static const _labels = ['출발 사진', '경로', '이동', '도착'];
 
   @override
   Widget build(BuildContext context) {
-    Widget placeholder() => const Center(child: Icon(Icons.image_outlined, size: 40, color: AppColors.muted));
-    final Widget child;
-    if (path != null) {
-      child = Image.file(File(path!), fit: BoxFit.cover, errorBuilder: (_, _, _) => placeholder());
-    } else if (url != null) {
-      child = Image.network(url!, fit: BoxFit.cover, errorBuilder: (_, _, _) => placeholder());
-    } else {
-      child = placeholder();
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        for (var i = 0; i < _labels.length; i++)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: ShapeDecoration(
+              color: i == currentIndex
+                  ? AppColors.brand
+                  : (i < currentIndex ? AppColors.blue100 : AppColors.soft),
+              shape: StadiumBorder(
+                side: i > currentIndex ? const BorderSide(color: AppColors.blue200) : BorderSide.none,
+              ),
+            ),
+            child: Text(
+              _labels[i],
+              style: AppText.control.copyWith(
+                color: i == currentIndex
+                    ? Colors.white
+                    : (i < currentIndex ? AppColors.brand : AppColors.muted),
+                fontWeight: i == currentIndex ? FontWeight.w600 : FontWeight.w500,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _PhotoView extends StatefulWidget {
+  const _PhotoView({this.photoId, this.path, this.url, this.cropUrl, this.isReading = false});
+  final String? photoId, path, url, cropUrl;
+  final bool isReading;
+
+  @override
+  State<_PhotoView> createState() => _PhotoViewState();
+}
+
+class _PhotoViewState extends State<_PhotoView> {
+  bool _cropFailed = false;
+
+  @override
+  void didUpdateWidget(covariant _PhotoView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.photoId != widget.photoId ||
+        oldWidget.cropUrl != widget.cropUrl ||
+        oldWidget.path != widget.path) {
+      _cropFailed = false;
     }
+  }
+
+  Widget _placeholder() => const Center(child: Icon(Icons.image_outlined, size: 40, color: AppColors.muted));
+
+  Widget _fullImage() {
+    if (widget.path != null) {
+      return Image.file(File(widget.path!), fit: BoxFit.cover, errorBuilder: (_, _, _) => _placeholder());
+    }
+    if (widget.url != null && widget.url!.isNotEmpty) {
+      return Image.network(widget.url!, fit: BoxFit.cover, errorBuilder: (_, _, _) => _placeholder());
+    }
+    return _placeholder();
+  }
+
+  void _openFullPhoto(BuildContext context, String url) {
+    Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        fullscreenDialog: true,
+        builder: (_) => _FullPhotoViewer(url: url),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final hasCrop = widget.path == null &&
+        !widget.isReading &&
+        widget.cropUrl != null &&
+        widget.cropUrl!.isNotEmpty &&
+        !_cropFailed;
+
+    if (hasCrop) {
+      final hasOriginal = widget.url != null && widget.url!.isNotEmpty;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              const Text('판독한 부분', style: AppText.control),
+              if (hasOriginal)
+                TextButton(
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    minimumSize: const Size(0, 36),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    textStyle: AppText.control.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                  onPressed: () => _openFullPhoto(context, widget.url!),
+                  child: const Text('전체 사진 보기'),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: Container(
+              height: 108,
+              width: double.infinity,
+              decoration: BoxDecoration(
+                color: AppColors.soft,
+                border: Border.all(color: AppColors.blue200),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Image.network(
+                widget.cropUrl!,
+                key: ValueKey('crop-${widget.cropUrl}'),
+                fit: BoxFit.contain,
+                errorBuilder: (_, _, _) {
+                  // 잘린 사진을 불러오지 못하면 전체 사진으로 되돌린다.
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted && !_cropFailed) setState(() => _cropFailed = true);
+                  });
+                  return _fullImage();
+                },
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
     return ClipRRect(
       borderRadius: BorderRadius.circular(12),
       child: Container(
-        height: 200, width: double.infinity,
-        decoration: BoxDecoration(color: AppColors.soft, border: Border.all(color: AppColors.blue200), borderRadius: BorderRadius.circular(12)),
-        child: child));
+        height: 200,
+        width: double.infinity,
+        decoration: BoxDecoration(
+          color: AppColors.soft,
+          border: Border.all(color: AppColors.blue200),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: _fullImage(),
+      ),
+    );
+  }
+}
+
+class _FullPhotoViewer extends StatelessWidget {
+  const _FullPhotoViewer({required this.url});
+  final String url;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        automaticallyImplyLeading: false,
+        title: const Text('전체 사진'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('닫기'),
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: SizedBox.expand(
+          child: InteractiveViewer(
+            minScale: 1,
+            maxScale: 5,
+            child: Center(
+              child: Image.network(
+                url,
+                fit: BoxFit.contain,
+                errorBuilder: (_, _, _) => const Center(
+                  child: Text('사진을 불러오지 못했습니다', style: AppText.control),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -803,7 +1240,7 @@ class _ProjectSheetState extends ConsumerState<_ProjectSheet> {
         selected: isSelected,
         selectedTileColor: AppColors.blue100,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        title: Text('${p.code} ${p.name}'),
+        title: Text('${p.code} ${p.name}', maxLines: 2, overflow: TextOverflow.ellipsis),
         trailing: p.completed ? const StatusBadge('완료', tone: Tone.success) : null,
         onTap: () => Navigator.of(context).pop(_ProjectChoice(p)),
       );
@@ -820,7 +1257,7 @@ class _ProjectSheetState extends ConsumerState<_ProjectSheet> {
         TextField(
           controller: _controller,
           decoration: InputDecoration(
-            hintText: '번호나 이름을 2자 이상 입력하세요',
+            hintText: '예: 시스템',
             prefixIcon: const Icon(Icons.search, color: AppColors.muted),
             suffixIcon: _input.isEmpty
                 ? null

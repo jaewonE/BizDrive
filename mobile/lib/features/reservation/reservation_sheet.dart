@@ -21,6 +21,12 @@ class _OverlapConflict {
   final List<Vehicle> availableVehicles;
 }
 
+/// 예약이 거절돼 시트를 닫을 때 돌려주는 값. 화면이 메시지를 보이고 목록을 새로 받는다.
+class ReservationRefused {
+  const ReservationRefused(this.message);
+  final String message;
+}
+
 class ReservationSheet extends ConsumerStatefulWidget {
   const ReservationSheet({
     super.key,
@@ -134,6 +140,10 @@ class _ReservationSheetState extends ConsumerState<ReservationSheet> {
       if (mounted) Navigator.of(context).pop(true);
     } on ApiException catch (e) {
       if (!mounted) return;
+      if (e.code == 'VEHICLE_IN_USE') {
+        Navigator.of(context).pop(ReservationRefused(e.toString()));
+        return;
+      }
       if (e.code == 'RESERVATION_OVERLAP') {
         final rawConflicts = (e.body['conflicts'] as List?) ?? const [];
         final rawAvailable = (e.body['available_vehicles'] as List?) ?? const [];

@@ -1,12 +1,14 @@
 import re
 
-from psycopg import sql
+from psycopg import errors, sql
 from psycopg.types.json import Jsonb
 
 from app.adapters import get_storage
-from app.domain.trips import MESSAGES, missing, validate
+from app.domain.trips import DEFAULT_ROUTE_TOLERANCE_KM, MESSAGES, format_issue, missing, validate
 from app.errors import ApiError, forbidden, not_found, version_conflict
+from app.store import routes
 from app.store.audit import record
+from app.store.reservations import blocking_reservation, in_use_error, in_use_trip, reserved_error
 
 EXCEL_ACCOUNT_TITLES = {"복리후생비", "여비교통비", "통신비", "소모품비", "지급수수료", "교육훈련비", "기타"}
 
@@ -45,17 +47,28 @@ def writable(t, user, version):
         raise ApiError(409, "INVALID_STATE", "취소된 운행입니다")
 
 
-def vehicle(c, vid, employee):
-    v = c.execute("SELECT * FROM vehicle WHERE id=%s AND status='ACTIVE' FOR SHARE", (vid,)).fetchone()
+def vehicle(c, vid, employee, *, driving):
+    # 예약의 FOR SHARE와 충돌하는 잠금을 먼저 얻고 다음 문장에서 확정된 예약을 읽는다.
+    v = c.execute("SELECT * FROM vehicle WHERE id=%s AND status='ACTIVE' FOR NO KEY UPDATE", (vid,)).fetchone()
     if not v:
         raise invalid()
     if v["owner_id"] and v["owner_id"] != employee:
         raise forbidden()
+    if driving:
+        if trip := in_use_trip(c, vid):
+            raise in_use_error(trip)
+        if v["kind"] == "CORPORATE" and (booked := blocking_reservation(c, vid, employee)):
+            raise reserved_error(booked)
     return v
 
 
 def daily_limit(c):
     return c.execute("SELECT value FROM app_setting WHERE key='max_distance_km_per_day'").fetchone()["value"]
+
+
+def route_tolerance(c):
+    row = c.execute("SELECT value FROM app_setting WHERE key='route_tolerance_km'").fetchone()
+    return row["value"] if row else DEFAULT_ROUTE_TOLERANCE_KM
 
 
 def refresh(c, tid, old_vehicle=None):
@@ -81,11 +94,13 @@ def refresh(c, tid, old_vehicle=None):
       SELECT trip_id,jsonb_agg(jsonb_build_object('phase',phase,'status',analysis_status,
       'ai',ai_value_km,'duplicate',duplicate) ORDER BY phase) photos FROM photos GROUP BY trip_id
     )
-    SELECT active.*,photos FROM active LEFT JOIN grouped ON trip_id=active.id
+    SELECT active.*,photos,re.route_km::float AS route_km,re.status AS route_status,re.route_key AS route_key
+    FROM active LEFT JOIN grouped ON trip_id=active.id LEFT JOIN route_estimate re ON re.trip_id=active.id
     """,
         (tid, old_vehicle, tid),
     ).fetchall()
     daily = daily_limit(c)
+    tolerance = route_tolerance(c)
     ids = [tid] + [t["id"] for t in rows]
     current = {
         (r["trip_id"], r["code"]): (r["severity"], r["details"])
@@ -95,7 +110,11 @@ def refresh(c, tid, old_vehicle=None):
     }
     wanted = {}
     for t in rows:
-        for code, value in validate(t, daily).items():
+        if t.get("route_status") != "OK" or t.get("route_key") != routes.make_route_key(
+            t["origin"], t["waypoints"], t["destination"]
+        ):
+            t["route_km"] = None
+        for code, value in validate(t, daily, tolerance).items():
             wanted[t["id"], code] = value
     with c.cursor() as cur:
         cur.executemany(
@@ -143,7 +162,17 @@ def change(c, t, user, action, changes=None, before=None, after=None):
     if (
         changes
         and changes.keys()
-        & {"vehicle_id", "started_at", "ended_at", "departure_odo_km", "arrival_odo_km", "status"}
+        & {
+            "vehicle_id",
+            "started_at",
+            "ended_at",
+            "departure_odo_km",
+            "arrival_odo_km",
+            "status",
+            "origin",
+            "waypoints",
+            "destination",
+        }
         or action == "photo.replace"
     ):
         refresh(c, tid, t["vehicle_id"])
@@ -199,7 +228,7 @@ def start(c, user, b):
         if not row or employee != t["employee_id"]:
             raise reused()
         return row, 200
-    vehicle(c, b.vehicle_id, employee)
+    vehicle(c, b.vehicle_id, employee, driving=True)
     if (
         b.reservation_id
         and not c.execute(
@@ -208,11 +237,18 @@ def start(c, user, b):
         ).fetchone()
     ):
         raise invalid()
-    if not c.execute(
-        """INSERT INTO trip(id,employee_id,department,vehicle_id,started_at,reservation_id)
+    try:
+        with c.transaction():  # 유일 인덱스 위반 뒤에도 같은 트랜잭션으로 운전자를 조회한다
+            inserted = c.execute(
+                """INSERT INTO trip(id,employee_id,department,vehicle_id,started_at,reservation_id)
      SELECT %s,id,department,%s,%s,%s FROM employee WHERE id=%s AND active RETURNING id""",
-        (b.id, b.vehicle_id, b.started_at, b.reservation_id, employee),
-    ).fetchone():
+                (b.id, b.vehicle_id, b.started_at, b.reservation_id, employee),
+            ).fetchone()
+    except errors.UniqueViolation as exc:
+        if trip := in_use_trip(c, b.vehicle_id):
+            raise in_use_error(trip) from exc
+        raise
+    if not inserted:
         raise invalid()
     row = insert_photo(c, b.id, "DEPARTURE", b.photo)
     log(
@@ -277,14 +313,21 @@ def patch(c, tid, user, b):
     ):
         raise invalid()
     if "vehicle_id" in changes and changes["vehicle_id"] != t["vehicle_id"]:
-        vehicle(c, b.vehicle_id, t["employee_id"])
+        vehicle(c, b.vehicle_id, t["employee_id"], driving=t["status"] == "IN_PROGRESS")
         changes["reservation_id"] = None
     if b.project_id and not c.execute("SELECT 1 FROM project WHERE id=%s", (b.project_id,)).fetchone():
         raise invalid()
     for field in ("departure_odo_km", "arrival_odo_km"):
         if field in changes:
             changes[field[:-2] + "source"] = user.role if changes[field] else None
+    need_route = False
+    if changes.keys() & {"origin", "waypoints", "destination"}:
+        merged = {**t, **changes}
+        need_route = routes.sync(
+            c, tid, merged["origin"], merged["waypoints"], merged["destination"], merged["status"]
+        )
     change(c, t, user, "trip.update", changes)
+    return need_route
 
 
 def expense(c, tid, user, b, categories=None):
@@ -365,7 +408,7 @@ def decorate(t):
     t["missing_fields"] = missing(t)
     t["issues"] = t["issues"] or []
     for i in t["issues"]:
-        i["message"] = MESSAGES.get(i["code"], "예상 거리와 다릅니다").format(**i["details"])
+        i["message"] = format_issue(i["code"], i["severity"], i["details"])
     return t
 
 
@@ -374,15 +417,18 @@ def detail(c, tid):
 
     t = decorate(c.execute(SUMMARY + " WHERE t.id=%s", (tid,)).fetchone())
     t["photos"] = c.execute(
-        """SELECT id,phase,is_current,analysis_status,check_reason,ai_value_km,ai_engine,captured_at,uploaded_at,object_key,
+        """SELECT id,phase,is_current,analysis_status,check_reason,ai_value_km,ai_engine,captured_at,uploaded_at,object_key,crop_key,
     (SELECT result_km FROM analysis_job WHERE photo_id=p.id AND finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 1) suggested_km
     FROM odometer_photo p WHERE trip_id=%s ORDER BY created_at,id""",
         (tid,),
     ).fetchall()
     for p in t["photos"]:
         key = p.pop("object_key")
+        crop_key = p.pop("crop_key")
         p["url"] = get_storage().presign_get(key) if p["uploaded_at"] else None
+        p["crop_url"] = get_storage().presign_get(crop_key) if crop_key else None
     t["refuels"] = list_for_trip(c, tid)
+    t["route_check"] = routes.get_for_trip(c, t)
     return t
 
 
@@ -456,7 +502,7 @@ def review(c, tid, user, b):
     warnings = []
     for i in c.execute("SELECT * FROM validation_issue WHERE trip_id=%s", (tid,)):
         if i["severity"] == "ERROR":
-            reasons.append(MESSAGES[i["code"]].format(**i["details"]))
+            reasons.append(format_issue(i["code"], i["severity"], i["details"]))
         elif i["severity"] == "WARNING":
             warnings.append(i["code"])
     if reasons:

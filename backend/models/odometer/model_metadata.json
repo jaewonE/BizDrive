@@ -1,0 +1,25 @@
+{
+  "model_file": "best.onnx",
+  "base_model": "yolo26n.pt",
+  "sha256": "67eb3a6bb74593c4f2a2b6ba547cab89956bd1cbe28e357a6a31fdb4b2a9ff16",
+  "size_bytes": 9864981,
+  "imgsz": 640,
+  "nms_free": true,
+  "input_name": "images",
+  "input_shape": [
+    1,
+    3,
+    640,
+    640
+  ],
+  "output_name": "output0",
+  "output_shape": [
+    1,
+    1000,
+    6
+  ],
+  "names": {
+    "0": "LCD",
+    "1": "odometer"
+  }
+}

@@ -2,7 +2,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field
 
 from app.api.deps import CurrentUser
 from app.api.models import VehicleRef
@@ -14,10 +14,25 @@ router = APIRouter(prefix="/v1/vehicles", tags=["master"])
 Kind = Literal["CORPORATE", "PERSONAL"]
 
 
+class VehicleUsage(BaseModel):
+    state: Literal["IN_USE", "RESERVED"]
+    employee_name: str
+    starts_at: AwareDatetime
+    ends_at: AwareDatetime | None
+
+
+class LastTrip(BaseModel):
+    id: UUID
+    review_status: Literal["UNCONFIRMED", "CONFIRMED"]
+
+
 class VehicleOut(VehicleRef):
     status: Literal["ACTIVE", "ARCHIVED"]
     owner_id: UUID | None
     current_odo_km: int | None
+    usage: VehicleUsage | None = None
+    last_trip: LastTrip | None = None
+    live_state: Literal["IN_USE", "RESERVED", "AVAILABLE", "ARCHIVED"] | None = None
 
 
 class VehicleCreate(BaseModel):

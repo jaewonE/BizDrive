@@ -1,16 +1,16 @@
 from datetime import date
 from typing import Literal
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 import psycopg
 
 from app.errors import ApiError, not_found
 from app.store import audit
 
-MaintenanceKind = Literal["ENGINE_OIL", "TIRE"]
+MaintenanceKind = Literal["ENGINE_OIL", "AIR_CLEANER", "CABIN_FILTER", "BRAKE_OIL", "TIRE"]
 MaintenanceState = Literal["NOT_SET", "OK", "DUE_SOON", "OVERDUE"]
 
-KINDS: tuple[MaintenanceKind, ...] = ("ENGINE_OIL", "TIRE")
+KINDS: tuple[MaintenanceKind, ...] = ("ENGINE_OIL", "AIR_CLEANER", "CABIN_FILTER", "BRAKE_OIL", "TIRE")
 STATE_ORDER: dict[str, int] = {"OVERDUE": 0, "DUE_SOON": 1, "OK": 2, "NOT_SET": 3}
 
 
@@ -75,13 +75,15 @@ def _get_status(
             v.plate_no,
             v.model,
             %s::text AS kind,
-            mi.interval_km,
+            COALESCE(mi.interval_km, mp.interval_km) AS interval_km,
             lr.replaced_on AS last_replaced_on,
             lr.odometer_km AS last_odometer_km,
             vco.odo_km AS current_odo_km
         FROM vehicle v
         LEFT JOIN maintenance_item mi
             ON mi.vehicle_id = v.id AND mi.kind = %s
+        LEFT JOIN maintenance_policy mp
+            ON mp.model = v.model AND mp.kind = %s
         LEFT JOIN LATERAL (
             SELECT mr.replaced_on, mr.odometer_km
             FROM maintenance_record mr
@@ -93,7 +95,7 @@ def _get_status(
             ON vco.vehicle_id = v.id
         WHERE v.id = %s
         """,
-        (kind, kind, vehicle_id),
+        (kind, kind, kind, vehicle_id),
     ).fetchone()
     if row is None:
         raise not_found("차량을 찾을 수 없습니다")
@@ -120,14 +122,16 @@ def list_maintenance(conn: psycopg.Connection) -> list[dict]:
             v.plate_no,
             v.model,
             k.kind,
-            mi.interval_km,
+            COALESCE(mi.interval_km, mp.interval_km) AS interval_km,
             lr.replaced_on AS last_replaced_on,
             lr.odometer_km AS last_odometer_km,
             vco.odo_km AS current_odo_km
         FROM vehicle v
-        CROSS JOIN (VALUES ('ENGINE_OIL'), ('TIRE')) AS k(kind)
+        CROSS JOIN (VALUES ('ENGINE_OIL'), ('AIR_CLEANER'), ('CABIN_FILTER'), ('BRAKE_OIL'), ('TIRE')) AS k(kind)
         LEFT JOIN maintenance_item mi
             ON mi.vehicle_id = v.id AND mi.kind = k.kind
+        LEFT JOIN maintenance_policy mp
+            ON mp.model = v.model AND mp.kind = k.kind
         LEFT JOIN LATERAL (
             SELECT mr.replaced_on, mr.odometer_km
             FROM maintenance_record mr
@@ -138,6 +142,7 @@ def list_maintenance(conn: psycopg.Connection) -> list[dict]:
         LEFT JOIN vehicle_current_odometer vco
             ON vco.vehicle_id = v.id
         WHERE v.kind = 'CORPORATE' AND v.status = 'ACTIVE'
+          AND (mi.id IS NOT NULL OR mp.kind IS NOT NULL)
         ORDER BY v.plate_no, k.kind
         """
     ).fetchall()
@@ -296,3 +301,79 @@ def add_record(
         },
     )
     return _get_status(conn, vehicle_id, kind)
+
+
+def list_policies(conn: psycopg.Connection) -> list[dict]:
+    models = conn.execute(
+        """
+        SELECT model, count(*)::int AS vehicle_count
+        FROM vehicle
+        WHERE kind = 'CORPORATE' AND status = 'ACTIVE'
+        GROUP BY model
+        ORDER BY model
+        """
+    ).fetchall()
+    policies: dict[str, list[dict]] = {}
+    for row in conn.execute(
+        "SELECT model, kind, interval_km FROM maintenance_policy ORDER BY model"
+    ).fetchall():
+        policies.setdefault(row["model"], []).append(
+            {"kind": row["kind"], "interval_km": row["interval_km"]}
+        )
+    order = {kind: i for i, kind in enumerate(KINDS)}
+    return [
+        {
+            "model": row["model"],
+            "vehicle_count": row["vehicle_count"],
+            "items": sorted(policies.get(row["model"], []), key=lambda item: order[item["kind"]]),
+        }
+        for row in models
+    ]
+
+
+def set_policy(
+    conn: psycopg.Connection,
+    *,
+    model: str,
+    items: list[dict],
+    actor_type: str,
+    actor_id: UUID,
+) -> dict:
+    known = conn.execute(
+        "SELECT 1 FROM vehicle WHERE kind = 'CORPORATE' AND status = 'ACTIVE' AND model = %s LIMIT 1",
+        (model,),
+    ).fetchone()
+    if known is None:
+        raise not_found("해당 차종의 법인차량이 없습니다")
+    before = {
+        row["kind"]: row["interval_km"]
+        for row in conn.execute(
+            "SELECT kind, interval_km FROM maintenance_policy WHERE model = %s", (model,)
+        ).fetchall()
+    }
+    after = {item["kind"]: item["interval_km"] for item in items}
+    conn.execute(
+        "DELETE FROM maintenance_policy WHERE model = %s AND NOT (kind = ANY(%s))",
+        (model, list(after)),
+    )
+    for kind, interval_km in after.items():
+        conn.execute(
+            """
+            INSERT INTO maintenance_policy (model, kind, interval_km)
+            VALUES (%s, %s, %s)
+            ON CONFLICT (model, kind) DO UPDATE SET interval_km = EXCLUDED.interval_km
+            """,
+            (model, kind, interval_km),
+        )
+    if before != after:
+        audit.record(
+            conn,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="maintenance.policy",
+            entity="maintenance_policy",
+            entity_id=uuid5(NAMESPACE_URL, f"maintenance_policy:{model}"),
+            before=before,
+            after=after,
+        )
+    return next(policy for policy in list_policies(conn) if policy["model"] == model)

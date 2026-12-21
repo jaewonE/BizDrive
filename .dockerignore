@@ -1,0 +1,16 @@
+**/.venv
+**/.local
+**/node_modules
+**/dist
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+.env
+.env.*
+.git
+private
+mobile
+eval
+docs
+deploy/.env
+deploy/templates

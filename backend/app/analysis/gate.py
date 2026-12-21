@@ -1,4 +1,4 @@
-"""계기판 1차 게이트. 모두 만족해야 채택하고, 아니면 terra로 넘긴다.
+"""계기판 1차 게이트. 모두 만족해야 채택하고, 아니면 VLM으로 넘긴다.
 
  - 정수 4~6자리 + km 후보가 1개
  - 같은 글자나 가까운 곳에 TRIP·주행 가능 거리 표식이 없다 (자릿수보다 먼저 본다)
@@ -23,7 +23,8 @@ _NEG = re.compile(r"trip|range|dte|구간|주행\s*가능|잔여|평균|avg", re
 class GateResult:
     value: int | None
     why: str
-    candidates: frozenset[int]  # 1차가 본 후보 전부. terra 판정의 ENGINES_DISAGREE가 쓴다
+    candidates: frozenset[int]  # 1차가 본 후보 전부. VLM 판정의 ENGINES_DISAGREE가 쓴다
+    box: tuple[float, float, float, float] | None = None
 
 
 def _box(item: OcrItem) -> np.ndarray:
@@ -84,4 +85,4 @@ def decide(
 
     if previous_odo_km is not None and not (0 <= v - previous_odo_km <= max_distance_km):
         return GateResult(None, f"{v} outside previous {previous_odo_km}", vals)
-    return GateResult(v, "labeled" if labeled else "unlabeled", vals)
+    return GateResult(v, "labeled" if labeled else "unlabeled", vals, (float(x0), float(y0), float(x1), float(y1)))

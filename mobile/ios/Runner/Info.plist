@@ -6,6 +6,15 @@
 	<string>출발·도착 계기판과 주유 영수증을 촬영합니다.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>저장된 계기판 사진과 영수증을 선택합니다.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>같은 Wi-Fi의 BizDrive 서버에 연결합니다.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>

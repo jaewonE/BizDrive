@@ -5,7 +5,7 @@
   app.analysis.receipt.analyze_receipt(image, ctx) -> ReceiptResult         (B)
   app.excel.corporate.corporate_log(template, vehicle, rows) -> bytes       (C)
   app.excel.personal.personal_expense(template, employee, month, rows) -> bytes (C)
-  app.worker.handler(event, context) -> dict                                (A)
+  app.worker.run(job_id) / uploaded(key, size)                              (A)
 """
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -34,7 +34,7 @@ class Attempt:
 
 @dataclass(frozen=True)
 class AnalysisContext:
-    vlm_allowed: Callable[[], bool]  # terra를 부르기 직전마다(재시도 포함) 호출. True면 하루 한도를 1 쓴 것이다
+    vlm_allowed: Callable[[], bool]  # LLM을 부르기 직전마다(재시도 포함) 호출. True면 하루 한도를 1 쓴 것이다
     previous_odo_km: int | None = None
     max_distance_km: int = 1000
 
@@ -47,6 +47,7 @@ class OdometerResult:
     check_reason: CheckReason | None
     captured_at: datetime | None  # EXIF. 시간대가 없으면 Asia/Seoul로 본다
     attempts: list[Attempt]
+    crop: bytes | None = None  # 주행거리 숫자 부분만 자른 JPEG. 위치를 모르면 None
 
 
 @dataclass(frozen=True)

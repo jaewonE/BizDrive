@@ -6,10 +6,16 @@ from psycopg import errors
 from app.api.deps import User
 from app.errors import ApiError, forbidden, not_found
 from app.store import audit
+from app.store.maintenance_defaults import ensure_policy
+from app.store.reservations import blocking_reservation, in_use_trip
 
 _SELECT = (
-    "SELECT v.id, v.kind, v.plate_no, v.model, v.status, v.owner_id, o.odo_km AS current_odo_km "
-    "FROM vehicle v LEFT JOIN vehicle_current_odometer o ON o.vehicle_id = v.id")
+    "SELECT v.id, v.kind, v.plate_no, v.model, v.status, v.owner_id, o.odo_km AS current_odo_km, "
+    "CASE WHEN lt.id IS NULL THEN NULL ELSE jsonb_build_object('id', lt.id, 'review_status', lt.review_status) "
+    "END AS last_trip "
+    "FROM vehicle v LEFT JOIN vehicle_current_odometer o ON o.vehicle_id = v.id "
+    "LEFT JOIN LATERAL (SELECT t.id, t.review_status FROM trip t WHERE t.vehicle_id = v.id "
+    "AND t.status <> 'CANCELLED' ORDER BY t.started_at DESC, t.created_at DESC, t.id DESC LIMIT 1) lt ON true")
 
 
 def get(conn: psycopg.Connection, vehicle_id: UUID) -> dict | None:
@@ -17,11 +23,42 @@ def get(conn: psycopg.Connection, vehicle_id: UUID) -> dict | None:
 
 
 def list_visible(conn: psycopg.Connection, user: User, kind: str | None, include_archived: bool) -> list[dict]:
-    return conn.execute(
+    rows = conn.execute(
         _SELECT + " WHERE (%(admin)s OR v.kind = 'CORPORATE' OR v.owner_id = %(me)s)"
         " AND (%(kind)s::text IS NULL OR v.kind = %(kind)s)"
         " AND (%(archived)s OR v.status = 'ACTIVE') ORDER BY v.kind, v.plate_no, v.id",
         {"admin": user.is_admin, "me": user.id, "kind": kind, "archived": include_archived}).fetchall()
+    for row in rows:
+        row["usage"] = _usage(conn, user, row)
+        row["live_state"] = live_state(conn, row)
+    return rows
+
+
+def live_state(conn: psycopg.Connection, vehicle: dict) -> str:
+    """화면 어디서나 같은 차량 상태. 운행 중 > 지금 진행 중인 확정 예약 > 사용 가능, 보관 차량은 ARCHIVED."""
+    if vehicle["status"] != "ACTIVE":
+        return "ARCHIVED"
+    if in_use_trip(conn, vehicle["id"]):
+        return "IN_USE"
+    if conn.execute(
+        "SELECT 1 FROM reservation WHERE vehicle_id = %s AND status = 'CONFIRMED' "
+        "AND starts_at <= statement_timestamp() AND statement_timestamp() < ends_at LIMIT 1",
+        (vehicle["id"],)).fetchone():
+        return "RESERVED"
+    return "AVAILABLE"
+
+
+def _usage(conn: psycopg.Connection, user: User, vehicle: dict) -> dict | None:
+    """요청자 기준 사용 상태. 본인 운행도 IN_USE이고, 예약은 남의 것만 센다."""
+    if vehicle["status"] != "ACTIVE":
+        return None
+    if trip := in_use_trip(conn, vehicle["id"]):
+        return {"state": "IN_USE", "employee_name": trip["employee"]["name"], "starts_at": trip["started_at"],
+                "ends_at": None}
+    if vehicle["kind"] == "CORPORATE" and (booked := blocking_reservation(conn, vehicle["id"], user.id)):
+        return {"state": "RESERVED", "employee_name": booked["employee_name"], "starts_at": booked["starts_at"],
+                "ends_at": booked["ends_at"]}
+    return None
 
 
 def _duplicate_plate() -> ApiError:
@@ -41,6 +78,8 @@ def create(conn: psycopg.Connection, user: User, kind: str, plate_no: str, model
         raise _duplicate_plate() from exc
     audit.record(conn, actor_type=user.actor_type, actor_id=user.id, action="vehicle.create", entity="vehicle",
                  entity_id=vehicle_id, after={"kind": kind, "plate_no": plate_no, "model": model})
+    if kind == "CORPORATE":
+        ensure_policy(conn, model)
     return get(conn, vehicle_id)
 
 

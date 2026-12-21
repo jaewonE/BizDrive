@@ -1,4 +1,4 @@
-"""작업 B 시험 공용 부품: 가짜 OCR, 가짜 terra, 합성 사진."""
+"""작업 B 시험 공용 부품: 가짜 OCR, 가짜 탐지기, 가짜 VLM, 합성 사진."""
 import io
 import json
 
@@ -6,7 +6,8 @@ import httpx
 import numpy as np
 from PIL import Image
 
-from app.analysis import ocr, vlm
+from app.analysis import detector, ocr, vlm
+from app.analysis.detector import Detection
 from app.analysis.ocr import OcrItem
 from app.contracts import AnalysisContext
 
@@ -22,14 +23,62 @@ def item(text: str, x: float = 50, y: float = 50, score: float = 0.99) -> OcrIte
 class FakeOcr:
     name = "fake-ocr"
 
-    def __init__(self, items=None, error: Exception | None = None):
+    def __init__(
+        self,
+        items=None,
+        error: Exception | None = None,
+        crop_seq=None,
+        read_error: Exception | None = None,
+    ):
         self.items, self.error, self.calls = items or [], error, 0
+        self.read_error = read_error
+        self.crop_seq = list(crop_seq) if crop_seq is not None else None
+        self.crop_calls = 0
+        self.read_calls = 0
 
     def read(self, image: np.ndarray):
         self.calls += 1
+        self.read_calls += 1
+        if self.read_error:
+            raise self.read_error
         if self.error:
             raise self.error
         return self.items
+
+    def read_crop(self, image: np.ndarray):
+        self.calls += 1
+        self.crop_calls += 1
+        if self.error:
+            raise self.error
+        if self.crop_seq is not None:
+            return self.crop_seq.pop(0) if self.crop_seq else []
+        return self.items
+
+
+def det_box(
+    bbox: tuple[int, int, int, int] = (80, 100, 260, 150),
+    score: float = 0.92,
+    crop_size: tuple[int, int] = (180, 50),
+) -> Detection:
+    return Detection(
+        bbox_xyxy=bbox,
+        padded_bbox_xyxy=bbox,
+        det_score=score,
+        crop_image=Image.new("RGB", crop_size, (120, 120, 120)),
+    )
+
+
+class FakeDetector:
+    def __init__(self, detections=None, error: Exception | None = None):
+        self.detections = list(detections) if detections is not None else []
+        self.error = error
+        self.calls = 0
+
+    def detect(self, image: Image.Image):
+        self.calls += 1
+        if self.error:
+            raise self.error
+        return self.detections
 
 
 def photo(fmt: str = "JPEG", size=(400, 300)) -> bytes:
@@ -53,14 +102,12 @@ def ctx(allowed=None, **kw) -> AnalysisContext:
     return AnalysisContext(vlm_allowed=allowed or Limit(), **kw)
 
 
-def terra_body(data: dict, tokens_in: int = 3000, tokens_out: int = 40) -> dict:
-    return {
-        "output": [{"type": "message", "content": [{"type": "output_text", "text": json.dumps(data)}]}],
-        "usage": {"input_tokens": tokens_in, "output_tokens": tokens_out},
-    }
+def vlm_body(data: dict | str) -> dict:
+    content = data if isinstance(data, str) else json.dumps(data)
+    return {"choices": [{"message": {"role": "assistant", "content": content}}]}
 
 
-def install_terra(*responses) -> list[httpx.Request]:
+def install_vlm(*responses) -> list[httpx.Request]:
     """응답을 차례로 돌려준다. dict는 200 본문, Exception은 던지고, int는 그 상태 코드."""
     seen: list[httpx.Request] = []
     queue = list(responses)
@@ -74,16 +121,32 @@ def install_terra(*responses) -> list[httpx.Request]:
             return httpx.Response(r, json={"error": "x"})
         return httpx.Response(200, json=r)
 
-    vlm.set_client(vlm.TerraClient("test-key", "test-model", httpx.MockTransport(handler)))
+    vlm.set_client(
+        vlm.LlmClient("http://llm.local/v1", "test-key", "test-model", httpx.MockTransport(handler))
+    )
     return seen
 
 
 def odo(km=48120, **kw) -> dict:
-    base = {"odometer_km": km, "trip_candidates": [], "other_numbers": [], "unit": "km",
-            "display_type": "digital", "evidence_label": "ODO", "readable": True, "reason": None}
+    base = {
+        "odometer_km": km,
+        "trip_candidates": [],
+        "other_numbers": [],
+        "unit": "km",
+        "display_type": "digital",
+        "evidence_label": "ODO",
+        "readable": True,
+        "reason": None,
+        "box": None,
+    }
     return {**base, **kw}
 
 
 def use_ocr(engine: FakeOcr) -> FakeOcr:
     ocr.set_engine(engine)
     return engine
+
+
+def use_detector(det: FakeDetector | None) -> FakeDetector | None:
+    detector.set_detector(det)
+    return det

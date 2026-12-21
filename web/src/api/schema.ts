@@ -157,6 +157,7 @@ export interface paths {
          *     id와 photo.id는 클라이언트가 만든다. 응답을 받은 뒤 upload.url에 원본을 PUT하면 분석이 자동으로 시작된다. 별도의 완료 호출은 없다.
          *     재전송(도착·재촬영·영수증도 같은 순서): 권한 확인 → 같은 사진인지(id·단계·크기·sha256) → version 검사. 같은 사진이면 version이 달라도 200으로 기존 결과를 주고 version을 올리지 않는다. 원본이 아직 없으면 새 업로드 주소, 이미 있으면 upload=null이다.
          *     같은 id인데 내용이 다르면 409 ID_REUSED. PUT이 412를 주면 원본이 이미 있다는 뜻이므로 성공으로 처리한다.
+         *     이미 운행 중인 차량이면 409 VEHICLE_IN_USE, 남의 예약이 진행 중이거나 10분 안에 시작하면 409 VEHICLE_RESERVED. 두 오류의 details에 운전자·예약자 이름과 시각이 있다.
          */
         post: operations["startTrip"];
         delete?: never;
@@ -380,6 +381,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/vehicles/trips": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 시간표용 법인차량 운행
+         * @description 기간과 겹치는 법인차량 운행(취소 제외). 이름과 시각만 준다. 운행 중이면 ended_at이 null이다.
+         */
+        get: operations["listVehicleTrips"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/reservations": {
         parameters: {
             query?: never;
@@ -412,7 +433,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** @description 예약자 본인만 변경한다. */
+        /** @description 예약자 본인 또는 관리자가 변경한다. 예약자(employee_id) 변경은 관리자만 할 수 있다. */
         patch: operations["updateReservation"];
         trace?: never;
     };
@@ -442,9 +463,27 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description 법인차량 × (엔진오일, 타이어). 주기가 없으면 state는 NOT_SET이다. */
+        /** @description 법인차량별로 차종 정책에 있거나 이력·주기를 직접 넣은 소모품만 준다. 주기는 차량에 직접 정한 값이 우선이고 없으면 차종 정책을 따른다. 주기가 없으면 state는 NOT_SET이다. */
         get: operations["listMaintenance"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/maintenance/policies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 사용 중인 법인차량의 차종별 정비 정책. 정책이 없는 차종은 items가 비어 있다. */
+        get: operations["listMaintenancePolicies"];
+        /** @description 차종의 정책을 통째로 바꾼다. items에 없는 항목은 정책에서 빠진다. 이미 이력이 있는 차량의 항목은 남는다. */
+        put: operations["setMaintenancePolicy"];
         post?: never;
         delete?: never;
         options?: never;
@@ -573,6 +612,8 @@ export interface components {
              * @example INVALID_STATE
              * @example ANALYSIS_BUSY
              * @example VEHICLE_HAS_RESERVATIONS
+             * @example VEHICLE_IN_USE
+             * @example VEHICLE_RESERVED
              * @example ODOMETER_REQUIRED
              * @example NOT_PERSONAL_VEHICLE
              * @example TOO_MANY_ROWS
@@ -599,8 +640,20 @@ export interface components {
         AnalysisStatus: "AWAITING_UPLOAD" | "QUEUED" | "ANALYZING" | "RECOGNIZED" | "NEEDS_CHECK";
         /** @enum {string} */
         CardType: "CORPORATE" | "PERSONAL";
-        /** @enum {string} */
-        MaintenanceKind: "ENGINE_OIL" | "TIRE";
+        /**
+         * @description 엔진오일·필터
+         * @enum {string}
+         */
+        MaintenanceKind: "ENGINE_OIL" | "AIR_CLEANER" | "CABIN_FILTER" | "BRAKE_OIL" | "TIRE";
+        MaintenancePolicyItem: {
+            kind: components["schemas"]["MaintenanceKind"];
+            interval_km: number;
+        };
+        MaintenancePolicy: {
+            model: string;
+            vehicle_count: number;
+            items: components["schemas"]["MaintenancePolicyItem"][];
+        };
         SessionCreate: {
             role: components["schemas"]["Role"];
             /** Format: uuid */
@@ -649,6 +702,50 @@ export interface components {
             /** Format: uuid */
             owner_id: string | null;
             current_odo_km: number | null;
+            /**
+             * @description 모든 화면이 같이 쓰는 차량 상태. 운행 중 > 지금 진행 중인 확정 예약 > 사용 가능. 목록 응답에만 채운다
+             * @enum {string|null}
+             */
+            live_state?: "IN_USE" | "RESERVED" | "AVAILABLE" | "ARCHIVED" | null;
+            /** @description 취소를 뺀 가장 최근(출발 시각) 운행. 없으면 null */
+            last_trip?: components["schemas"]["LastTrip"] | null;
+            /** @description 요청자 기준 사용 상태. 운행 중이면 IN_USE(본인 운행 포함) */
+            usage?: components["schemas"]["VehicleUsage"] | null;
+        };
+        VehicleTrip: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            vehicle_id: string;
+            employee: components["schemas"]["Employee"];
+            /** @enum {string} */
+            status: "IN_PROGRESS" | "COMPLETED";
+            /** Format: date-time */
+            started_at: string;
+            /** Format: date-time */
+            ended_at: string | null;
+        };
+        LastTrip: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            review_status: "UNCONFIRMED" | "CONFIRMED";
+        };
+        VehicleUsage: {
+            /** @enum {string} */
+            state: "IN_USE" | "RESERVED";
+            employee_name: string;
+            /** Format: date-time */
+            starts_at: string;
+            /** Format: date-time */
+            ends_at: string | null;
+        };
+        InUse: {
+            employee: components["schemas"]["Employee"];
+            /** Format: uuid */
+            trip_id: string;
+            /** Format: date-time */
+            started_at: string;
         };
         VehicleCreate: {
             kind: components["schemas"]["VehicleKind"];
@@ -663,6 +760,8 @@ export interface components {
             vehicle: components["schemas"]["VehicleRef"];
             available: boolean;
             conflicts: components["schemas"]["Reservation"][];
+            /** @description 지금 운행 중인 사람. 있으면 available은 false */
+            in_use?: components["schemas"]["InUse"] | null;
         };
         UploadRequest: {
             /** Format: uuid */
@@ -747,6 +846,11 @@ export interface components {
              * @description 10분짜리 조회 주소
              */
             url: string | null;
+            /**
+             * Format: uri
+             * @description 주행거리 숫자 부분만 자른 사진. 위치를 찾지 못했으면 null이며 이때 url을 보여 준다
+             */
+            crop_url: string | null;
         };
         Attempt: {
             id: number;
@@ -815,6 +919,22 @@ export interface components {
             reviewed_by: components["schemas"]["Employee"] | null;
             /** Format: date-time */
             reviewed_at: string | null;
+            /** @description 카카오 지도 거리. 출발지나 목적지가 없거나 기능이 꺼져 있으면 null */
+            route_check: components["schemas"]["RouteCheck"] | null;
+        };
+        RouteCheck: {
+            /**
+             * @description PENDING이면 잠시 뒤 다시 조회한다
+             * @enum {string}
+             */
+            status: "PENDING" | "OK" | "FAILED";
+            /** @description 경유지를 포함한 편도 예상 거리 */
+            route_km: number | null;
+            /** @description 지도에서 찾은 출발지 */
+            origin_label: string | null;
+            destination_label: string | null;
+            /** @description FAILED일 때 화면에 보여 줄 이유 */
+            message: string | null;
         };
         Expense: {
             /** @description ERP 비용 계정. 보내면 account_title은 서버가 정한다 */
@@ -870,6 +990,7 @@ export interface components {
             check_reason: string | null;
             ai_liters: number | null;
             ai_amount: number | null;
+            ai_card_last4: string | null;
             suggested_card_type: components["schemas"]["CardType"] | null;
             /** Format: uri */
             receipt_url: string | null;
@@ -892,10 +1013,20 @@ export interface components {
             status: "CONFIRMED" | "CANCELLED";
             cancel_reason: string | null;
             version: number;
+            /**
+             * @description 시작한 예약에 예약자의 운행이 없으면 끝나기 전 WAITING(출발 대기), 끝난 뒤 UNUSED(미이용)
+             * @enum {string|null}
+             */
+            use_state: "WAITING" | "UNUSED" | null;
         };
         ReservationCreate: {
             /** Format: uuid */
             vehicle_id: string;
+            /**
+             * Format: uuid
+             * @description 관리자만 다른 직원으로 지정할 수 있다
+             */
+            employee_id?: string;
             /** Format: date-time */
             starts_at: string;
             /** Format: date-time */
@@ -904,6 +1035,11 @@ export interface components {
         };
         ReservationUpdate: {
             version: number;
+            /**
+             * Format: uuid
+             * @description 관리자만 지정할 수 있다
+             */
+            employee_id?: string;
             /** Format: uuid */
             vehicle_id?: string;
             /** Format: date-time */
@@ -977,6 +1113,7 @@ export interface components {
             fuel_unit_price: number;
             maintenance_due_soon_ratio: number;
             daily_vlm_call_limit: number;
+            route_tolerance_km: number;
         };
     };
     responses: {
@@ -1725,6 +1862,30 @@ export interface operations {
             422: components["responses"]["Problem"];
         };
     };
+    listVehicleTrips: {
+        parameters: {
+            query: {
+                from: string;
+                to: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 운행 목록 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VehicleTrip"][];
+                };
+            };
+            422: components["responses"]["Problem"];
+        };
+    };
     listReservations: {
         parameters: {
             query: {
@@ -1856,6 +2017,55 @@ export interface operations {
                     "application/json": components["schemas"]["MaintenanceStatus"][];
                 };
             };
+        };
+    };
+    listMaintenancePolicies: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 목록 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MaintenancePolicy"][];
+                };
+            };
+        };
+    };
+    setMaintenancePolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    model: string;
+                    items: components["schemas"]["MaintenancePolicyItem"][];
+                };
+            };
+        };
+        responses: {
+            /** @description 저장 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MaintenancePolicy"];
+                };
+            };
+            404: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
         };
     };
     setMaintenanceInterval: {

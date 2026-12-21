@@ -1,9 +1,9 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { api, unwrap } from '../../api/client'
 import { Badge, Button, Field, Input, Modal } from '../../ui'
 import { Notice } from './Notice'
-import { RESERVATIONS, fetchLatest, isVersionConflict, vehicleLabel, type Reservation } from './queries'
+import { LIVE, RESERVATIONS, fetchLatest, isVersionConflict, reservationState, vehicleLabel, type Reservation } from './queries'
 import { stamp } from './time'
 
 export function DetailModal({ reservation, meId, admin, cancelFirst, onClose, onEdit, onDone }: {
@@ -16,6 +16,9 @@ export function DetailModal({ reservation, meId, admin, cancelFirst, onClose, on
   const [reason, setReason] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  // 창을 열어 둔 사이 시작·종료 시각이 지나 출발 대기·미이용으로 바뀌는 것을 따라간다
+  const live = useQuery({ queryKey: [...RESERVATIONS, 'one', current.id], queryFn: () => fetchLatest(current), ...LIVE })
+  const liveUseState = live.data?.id === current.id ? live.data.use_state : current.use_state
 
   const mine = current.employee.id === meId
   const active = current.status === 'CONFIRMED'
@@ -48,6 +51,7 @@ export function DetailModal({ reservation, meId, admin, cancelFirst, onClose, on
     ['시간', `${stamp(current.starts_at)} ~ ${stamp(current.ends_at)}`],
     ['목적', current.purpose || '-'],
   ]
+  if (current.status === 'CONFIRMED') rows.push(['상태', reservationState({ ...current, use_state: liveUseState }).label])
   if (current.cancel_reason) rows.push(['취소 사유', current.cancel_reason])
 
   return (
@@ -62,7 +66,7 @@ export function DetailModal({ reservation, meId, admin, cancelFirst, onClose, on
       ) : (
         <>
           <Button onClick={onClose}>닫기</Button>
-          {active && mine && <Button onClick={() => onEdit(current)}>변경</Button>}
+          {active && (mine || admin) && <Button onClick={() => onEdit(current)}>변경</Button>}
           {active && (mine || admin) && <Button variant="danger" onClick={() => setCancelling(true)}>예약 취소</Button>}
         </>
       )}>

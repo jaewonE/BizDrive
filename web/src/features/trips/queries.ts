@@ -20,7 +20,7 @@ export type TripFilters = {
 export const listTrips = (query: TripFilters) => unwrap(api.GET('/v1/trips', { params: { query } }))
 export const getTrip = (id: string) => unwrap(api.GET('/v1/trips/{trip_id}', { params: { path: { trip_id: id } } }))
 
-export const useTrips = (query: TripFilters) => useQuery({ queryKey: ['trips', query], queryFn: () => listTrips(query), placeholderData: (previous) => previous })
+export const useTrips = (query: TripFilters) => useQuery({ queryKey: ['trips', query], queryFn: () => listTrips(query), refetchInterval: 1000, refetchIntervalInBackground: false, placeholderData: (previous) => previous })
 
 export const useVehicles = (kind?: Schemas['VehicleKind']) =>
   useQuery({ queryKey: ['vehicles', kind ?? 'all'], queryFn: () => unwrap(api.GET('/v1/vehicles', { params: { query: { kind } } })), staleTime: 60_000 })

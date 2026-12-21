@@ -65,8 +65,10 @@ class RecordsController extends Notifier<RecordsState> {
       }) as Json;
       final items = [for (final row in json['items'] as List) Trip.fromJson(row as Json)];
       final total = json['total'] as int;
+      if (!ref.mounted) return;
       state = RecordsState(items: items, total: total, page: 1);
     } catch (e) {
+      if (!ref.mounted) return;
       state = state.copyWith(loading: false, error: e);
     }
   }
@@ -83,6 +85,7 @@ class RecordsController extends Notifier<RecordsState> {
       }) as Json;
       final more = [for (final row in json['items'] as List) Trip.fromJson(row as Json)];
       final total = json['total'] as int;
+      if (!ref.mounted) return;
       state = state.copyWith(
         items: [...state.items, ...more],
         total: total,
@@ -90,12 +93,13 @@ class RecordsController extends Notifier<RecordsState> {
         loadingMore: false,
       );
     } catch (e) {
+      if (!ref.mounted) return;
       state = state.copyWith(loadingMore: false, error: e);
     }
   }
 }
 
-final recordsProvider = NotifierProvider<RecordsController, RecordsState>(RecordsController.new);
+final recordsProvider = NotifierProvider.autoDispose<RecordsController, RecordsState>(RecordsController.new);
 
 class RecordsScreen extends ConsumerWidget {
   const RecordsScreen({super.key});

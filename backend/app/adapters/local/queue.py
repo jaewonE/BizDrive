@@ -1,35 +1,32 @@
-"""개발용 큐. SQS 이벤트와 같은 모양으로 worker.handler를 별도 스레드에서 부른다."""
-import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
-from urllib.parse import quote_plus
 
 log = logging.getLogger(__name__)
-_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="analyzer")
+_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="analyzer")
+# 계기판 사진이 몰려도 영수증은 기다리지 않게 따로 돌린다. 앱이 판독을 기다리고 있다.
+_receipt_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="receipt")
 
 
-def sqs_event(body: dict, queue: str = "analyze") -> dict:
-    return {"Records": [{"messageId": "local", "eventSource": "aws:sqs",
-                         "eventSourceARN": f"arn:aws:sqs:local:0:{queue}", "body": json.dumps(body)}]}
-
-
-def s3_notification(key: str, size: int) -> dict:
-    return {"Records": [{"eventSource": "aws:s3", "eventName": "ObjectCreated:Put",
-                         "s3": {"bucket": {"name": "local"}, "object": {"key": quote_plus(key, safe="/"), "size": size}}}]}
-
-
-def _run(event: dict) -> None:
+def _run(fn, *args):
     try:
-        from app.worker import handler
-        handler(event, None)
+        fn(*args)
     except Exception:
         log.exception("로컬 분석 실패")
 
 
-def dispatch(body: dict) -> None:
-    _pool.submit(_run, sqs_event(body))
+def dispatch_upload(key: str, size: int) -> None:
+    from app.worker import uploaded
+
+    pool = _receipt_pool if key.startswith("receipts/") else _pool
+    pool.submit(_run, uploaded, key, size)
+
+
+def dispatch(job_id: str) -> None:
+    from app.worker import run
+
+    _pool.submit(_run, run, job_id)
 
 
 class LocalQueue:
     def send(self, job_id: str) -> None:
-        dispatch({"job_id": job_id})
+        dispatch(job_id)

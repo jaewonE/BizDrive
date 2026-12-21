@@ -1,9 +1,4 @@
 import hashlib
-import json
-import os
-import subprocess
-import sys
-from pathlib import Path
 from uuid import uuid4
 
 import httpx
@@ -312,39 +307,6 @@ def test_expense_account_validation_title_mapping_and_audit():
     assert exp_logs[0]["after"]["account"] == "(판)차량유지비"
     assert exp_logs[0]["after"]["sub_account"] is None
     assert exp_logs[0]["before"]["sub_account"] == "식대"
-
-
-def test_infra_stack_json_sets_erp_env_and_ssm_only_on_api():
-    stack_py = Path(__file__).resolve().parents[2] / "infra" / "stack.py"
-    proc = subprocess.run(
-        [
-            sys.executable,
-            str(stack_py),
-            "db.example.local",
-            "cluster-123",
-            "123.dkr.ecr.ap-northeast-2.amazonaws.com/api:1",
-            "123.dkr.ecr.ap-northeast-2.amazonaws.com/analyzer:1",
-            "https://example.github.io",
-        ],
-        env={**os.environ, "ERP_API_URL": "https://erp.example.local"},
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    tpl = json.loads(proc.stdout)
-    api_vars = tpl["Resources"]["Api"]["Properties"]["Environment"]["Variables"]
-    analyzer_vars = tpl["Resources"]["Analyzer"]["Properties"]["Environment"]["Variables"]
-    assert api_vars["ERP_API_URL"] == "https://erp.example.local"
-    assert "ERP_API_URL" not in analyzer_vars
-
-    api_stmts = tpl["Resources"]["ApiRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
-    analyzer_stmts = tpl["Resources"]["AnalyzerRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
-    api_ssm = next(s for s in api_stmts if s["Action"] == "ssm:GetParameter")["Resource"]
-    analyzer_ssm = next(s for s in analyzer_stmts if s["Action"] == "ssm:GetParameter")["Resource"]
-    assert any("bizdrive-erp" in r["Fn::Sub"] for r in api_ssm)
-    assert any("bizdrive-jwt" in r["Fn::Sub"] for r in api_ssm)
-    assert "bizdrive-erp" not in json.dumps(analyzer_ssm)
-    assert "bizdrive-openai" in json.dumps(analyzer_ssm)
 
 
 def test_conftest_overrides_erp_env():

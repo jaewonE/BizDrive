@@ -1,16 +1,26 @@
-# 비밀값, 운영진 자료
+# 비밀값
 .env
 .env.*
 !.env.example
-private/
-docs/0*.md
-docs/README.md
-*.xlsx
+deploy/.env
 *.pem
 *.jks
+*.keystore
 key.properties
-# 생성물
+
+# 원본 자료(계기판 사진, 엑셀 양식 원본, 작업 기록). 공개 저장소에 올리지 않는다
+private/
+deploy/templates/
+
+# 내려받은 엑셀, 로그, 도구가 남긴 파일
+*.xlsx
+*.log
+.playwright-mcp/
 .DS_Store
+.idea/
+*.iml
+
+# 빌드 결과물과 캐시
 .local/
 .venv/
 __pycache__/
@@ -21,13 +31,5 @@ node_modules/
 dist/
 build/
 .dart_tool/
-.aws-sam/
 img/
-eval/ground_truth.csv
 *.tsbuildinfo
-.idea/
-*.iml
-infra/*.outputs.json
-# 배포 중간 산출물(계정 번호 포함)
-infra/stack.*
-!infra/stack.py

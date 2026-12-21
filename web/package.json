@@ -12,6 +12,7 @@
     "api": "npm --prefix tools/api-types ci && npm --prefix tools/api-types run generate"
   },
   "dependencies": {
+    "@noble/hashes": "^2.5.1",
     "@tanstack/react-query": "^5.108.9",
     "lucide-react": "^1.94.0",
     "openapi-fetch": "^0.17.0",

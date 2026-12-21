@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class _FakeSessionController extends SessionController {
   String? selectedEmployeeId;
@@ -202,5 +203,90 @@ void main() {
     await tester.tap(find.text('시작하기'));
     await tester.pumpAndSettle();
     expect(fakeSession.selectedEmployeeId, 'emp-120');
+  });
+
+  testWidgets('연결 실패 상태에서도 서버 주소를 바꾸고 저장할 수 있다', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    var healthOk = false;
+    final checkedUrls = <String>[];
+    var employeeCalls = 0;
+
+    final mockHttp = MockClient((request) async {
+      if (request.url.path == '/v1/health') {
+        if (!healthOk) return http.Response('{}', 500);
+        return http.Response(jsonEncode({'status': 'ok'}), 200);
+      }
+      if (request.url.path == '/v1/employees') {
+        employeeCalls++;
+        if (!healthOk) {
+          return http.Response.bytes(
+            utf8.encode(jsonEncode({'code': 'OFFLINE', 'message': '연결할 수 없습니다'})),
+            500,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        return http.Response.bytes(
+          utf8.encode(jsonEncode([
+            {'id': 'emp-1', 'name': '홍길동', 'department': '개발팀'},
+          ])),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      return http.Response('{}', 404);
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          preferencesProvider.overrideWithValue(prefs),
+          apiProvider.overrideWithValue(ApiClient(client: mockHttp)),
+          sessionProvider.overrideWith(_FakeSessionController.new),
+          healthCheckerProvider.overrideWithValue((url) async {
+            checkedUrls.add(url);
+            return healthOk;
+          }),
+        ],
+        child: MaterialApp(theme: buildTheme(), home: const UserSelectScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 연결 실패 중에도 서버 주소 버튼이 보인다.
+    expect(find.text('서버 주소'), findsOneWidget);
+    final beforeCalls = employeeCalls;
+
+    await tester.tap(find.text('서버 주소'));
+    await tester.pumpAndSettle();
+
+    final dialogField = find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField));
+    await tester.enterText(dialogField, '192.168.0.10');
+    await tester.tap(find.text('저장'));
+    await tester.pumpAndSettle();
+
+    expect(checkedUrls, ['http://192.168.0.10:8000']);
+    expect(find.text('연결하지 못했습니다'), findsOneWidget);
+    expect(find.text('그래도 저장'), findsOneWidget);
+
+    // 실패해도 저장할 수 있고 저장 후 직원 목록을 다시 불러온다.
+    await tester.tap(find.text('그래도 저장'));
+    await tester.pumpAndSettle();
+    expect(prefs.getString('server_url'), 'http://192.168.0.10:8000');
+    expect(employeeCalls, greaterThan(beforeCalls));
+
+    // 다시 열어서 연결 성공 시 즉시 저장, 기본값 되돌리기 확인
+    healthOk = true;
+    await tester.tap(find.text('서버 주소'));
+    await tester.pumpAndSettle();
+    expect(find.text('http://192.168.0.10:8000'), findsOneWidget);
+
+    await tester.tap(find.text('기본값으로 되돌리기'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('저장'));
+    await tester.pumpAndSettle();
+
+    expect(prefs.getString('server_url'), isNull);
+    expect(find.text('홍길동'), findsOneWidget);
   });
 }

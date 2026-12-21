@@ -21,8 +21,6 @@ def workbook(name, key, limit, writer, rows, *args):
         if len(rows) > limit:
             raise TooManyRows()
         content = writer(get_storage().get(key), *args, rows)
-        if len(content) > 4 * 1024 * 1024:
-            raise TooManyRows()
     except TooManyRows as exc:
         raise ApiError(422, "TOO_MANY_ROWS", "출력할 기록이 많습니다. 기간을 나눠 주세요") from exc
     except Exception as exc:

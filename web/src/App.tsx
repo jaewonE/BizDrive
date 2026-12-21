@@ -10,10 +10,10 @@ const Records = lazy(() => import('./pages/employee/Records'))
 const Reservations = lazy(() => import('./pages/employee/Reservations'))
 const Trips = lazy(() => import('./pages/admin/Trips'))
 const TripDetail = lazy(() => import('./pages/admin/TripDetail'))
-const Import = lazy(() => import('./pages/admin/Import'))
 const Vehicles = lazy(() => import('./pages/admin/Vehicles'))
 const AdminReservations = lazy(() => import('./pages/admin/Reservations'))
 const Maintenance = lazy(() => import('./pages/admin/Maintenance'))
+const MaintenanceDetail = lazy(() => import('./pages/admin/MaintenanceDetail'))
 const Stats = lazy(() => import('./pages/admin/Stats'))
 const Settings = lazy(() => import('./pages/admin/Settings'))
 
@@ -29,18 +29,19 @@ export default function App() {
           <Routes>
             <Route path="/" element={<Landing />} />
             <Route path="/employee" element={<Shell role="EMPLOYEE" />}>
-              <Route index element={<Navigate to="records" replace />} />
+              <Route index element={<Navigate to="reservations" replace />} />
               <Route path="records" element={<Records />} />
               <Route path="reservations" element={<Reservations />} />
             </Route>
             <Route path="/admin" element={<Shell role="ADMIN" />}>
-              <Route index element={<Navigate to="trips" replace />} />
+              <Route index element={<Navigate to="stats" replace />} />
               <Route path="trips" element={<Trips />} />
               <Route path="trips/:tripId" element={<TripDetail />} />
-              <Route path="import" element={<Import />} />
+              <Route path="import" element={<Navigate to="/admin/settings#import" replace />} />
               <Route path="vehicles" element={<Vehicles />} />
               <Route path="reservations" element={<AdminReservations />} />
               <Route path="maintenance" element={<Maintenance />} />
+              <Route path="maintenance/:vehicleId" element={<MaintenanceDetail />} />
               <Route path="stats" element={<Stats />} />
               <Route path="settings" element={<Settings />} />
             </Route>

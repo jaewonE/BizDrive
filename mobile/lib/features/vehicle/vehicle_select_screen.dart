@@ -22,6 +22,15 @@ class VehicleSelectScreen extends ConsumerStatefulWidget {
 class _VehicleSelectScreenState extends ConsumerState<VehicleSelectScreen> {
   _VehicleTab _tab = _VehicleTab.corporate;
 
+  @override
+  void initState() {
+    super.initState();
+    // 들어올 때마다 사용 상태를 새로 받는다
+    Future.microtask(() {
+      if (mounted) ref.invalidate(vehiclesProvider);
+    });
+  }
+
   Future<void> _pickVehicle(Vehicle vehicle) async {
     await ref.read(selectedVehicleProvider.notifier).select(vehicle.id);
     if (mounted && context.canPop()) context.pop();
@@ -99,7 +108,7 @@ class _VehicleSelectScreenState extends ConsumerState<VehicleSelectScreen> {
                     _VehicleTile(
                       vehicle: v,
                       selected: v.id == selectedId,
-                      onTap: () => _pickVehicle(v),
+                      onTap: v.blocked ? null : () => _pickVehicle(v),
                     ),
                     const SizedBox(height: 12),
                   ],
@@ -180,10 +189,15 @@ class _VehicleTile extends StatelessWidget {
   const _VehicleTile({required this.vehicle, required this.selected, required this.onTap});
   final Vehicle vehicle;
   final bool selected;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
-  Widget build(BuildContext context) => Material(
+  Widget build(BuildContext context) {
+    final tile = _body();
+    return vehicle.blocked ? Opacity(opacity: 0.55, child: tile) : tile;
+  }
+
+  Widget _body() => Material(
         color: selected ? AppColors.blue100 : AppColors.soft,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(18),
@@ -216,6 +230,10 @@ class _VehicleTile extends StatelessWidget {
                       Text(vehicle.model, style: AppText.body.copyWith(fontSize: 16)),
                       const SizedBox(height: 4),
                       Text('누적 ${formatKm(vehicle.currentOdoKm)}', style: AppText.control),
+                      if (vehicle.usage case final usage?) ...[
+                        const SizedBox(height: 6),
+                        Text(usage.label, style: AppText.control.copyWith(fontWeight: FontWeight.w600, color: AppColors.warningFg)),
+                      ],
                     ],
                   ),
                 ),

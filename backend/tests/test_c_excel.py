@@ -215,6 +215,9 @@ def test_personal_basic_math_dropdowns_logo_and_no_j_formula() -> None:
     assert ws["J10"].value == 24320
     assert ws["K10"].value == 5000
     assert ws["P10"].value == 29320
+    assert (ws["F10"].value, ws["G10"].value, ws["H10"].value) == ("서울", "판교", "수원")
+    assert ws["Q10"].value == "BizDrive"
+    assert ws["R10"].value == "현장 방문"
 
     # 2번째 행: 공백 포함 드롭다운 문자열, 거리 None은 빈 칸, 유류비 None도 빈 칸
     assert ws["C11"].value == "기         타"

@@ -3,7 +3,7 @@ import { seoulDay, seoulIso } from '../../lib/format'
 const clock = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hour12: false })
 const monthDay = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric' })
 
-export const HOUR_PX = 56
+export const HOUR_PX = 73
 export const SLOT_MINUTES = 30
 
 export const timeOf = (iso: string) => clock.format(new Date(iso)).replace('24:', '00:')

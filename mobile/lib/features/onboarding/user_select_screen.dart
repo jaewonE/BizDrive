@@ -57,10 +57,23 @@ class _UserSelectScreenState extends ConsumerState<UserSelectScreen> {
     }
   }
 
-  Future<void> _refresh() async {
+  void _retryAll() {
     ref.invalidate(healthWakeProvider);
     ref.invalidate(employeesProvider);
+  }
+
+  Future<void> _refresh() async {
+    _retryAll();
     await ref.read(employeesProvider.future).catchError((_) => <Employee>[]);
+  }
+
+  Future<void> _openServerUrlDialog() async {
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (_) => const _ServerUrlDialog(),
+    );
+    if (saved != true || !mounted) return;
+    _retryAll();
   }
 
   List<Employee> _filter(List<Employee> employees) {
@@ -78,7 +91,15 @@ class _UserSelectScreenState extends ConsumerState<UserSelectScreen> {
     final employees = ref.watch(employeesProvider);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('사용자 선택')),
+      appBar: AppBar(
+        title: const Text('사용자 선택'),
+        actions: [
+          TextButton(
+            onPressed: _openServerUrlDialog,
+            child: const Text('서버 주소'),
+          ),
+        ],
+      ),
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
@@ -90,7 +111,7 @@ class _UserSelectScreenState extends ConsumerState<UserSelectScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      _ConnectionBanner(health: health, onRetry: () => ref.invalidate(healthWakeProvider)),
+                      _ConnectionBanner(health: health, onRetry: _retryAll),
                       const SizedBox(height: 16),
                       Labeled(
                         label: '이름 · 부서 검색',
@@ -140,7 +161,7 @@ class _UserSelectScreenState extends ConsumerState<UserSelectScreen> {
                       error: (err, _) => ListView(
                         physics: const AlwaysScrollableScrollPhysics(),
                         padding: const EdgeInsets.all(pagePadding),
-                        children: [ErrorNote(err, onRetry: () => ref.invalidate(employeesProvider))],
+                        children: [ErrorNote(err, onRetry: _retryAll)],
                       ),
                       data: (list) {
                         final filtered = _filter(list);
@@ -224,6 +245,137 @@ class _ConnectionBanner extends StatelessWidget {
           ],
         ),
       );
+}
+
+class _ServerUrlDialog extends ConsumerStatefulWidget {
+  const _ServerUrlDialog();
+
+  @override
+  ConsumerState<_ServerUrlDialog> createState() => _ServerUrlDialogState();
+}
+
+class _ServerUrlDialogState extends ConsumerState<_ServerUrlDialog> {
+  late final TextEditingController _controller;
+  bool _checking = false;
+  bool _checkFailed = false;
+  String? _statusMessage;
+  Tone _statusTone = Tone.info;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: ref.read(serverUrlProvider));
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (_checking) return;
+    final normalized = normalizeServerUrl(_controller.text);
+    _controller.text = normalized;
+    if (_checkFailed) {
+      await ref.read(serverUrlProvider.notifier).save(normalized);
+      if (mounted) Navigator.of(context).pop(true);
+      return;
+    }
+    setState(() {
+      _checking = true;
+      _statusMessage = '연결 확인 중';
+      _statusTone = Tone.info;
+    });
+    final ok = await ref.read(healthCheckerProvider)(normalized);
+    if (!mounted) return;
+    if (ok) {
+      await ref.read(serverUrlProvider.notifier).save(normalized);
+      if (mounted) {
+        setState(() {
+          _checking = false;
+          _checkFailed = false;
+          _statusMessage = '연결됨';
+          _statusTone = Tone.success;
+        });
+        Navigator.of(context).pop(true);
+      }
+      return;
+    }
+    setState(() {
+      _checking = false;
+      _checkFailed = true;
+      _statusMessage = '연결하지 못했습니다';
+      _statusTone = Tone.danger;
+    });
+  }
+
+  void _resetToDefault() {
+    setState(() {
+      _controller.text = apiUrl;
+      _checkFailed = false;
+      _statusMessage = null;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('서버 주소'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Labeled(
+            label: '주소',
+            child: TextField(
+              controller: _controller,
+              enabled: !_checking,
+              keyboardType: TextInputType.url,
+              autocorrect: false,
+              textInputAction: TextInputAction.done,
+              decoration: const InputDecoration(hintText: '예: 192.168.0.10'),
+              onChanged: (_) {
+                if (_checkFailed || _statusMessage != null) {
+                  setState(() {
+                    _checkFailed = false;
+                    _statusMessage = null;
+                  });
+                }
+              },
+              onSubmitted: (_) => _save(),
+            ),
+          ),
+          if (_statusMessage != null) ...[
+            const SizedBox(height: 12),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: StatusBadge(_statusMessage!, tone: _statusTone),
+            ),
+          ],
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              onPressed: _checking ? null : _resetToDefault,
+              child: const Text('기본값으로 되돌리기'),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: _checking ? null : () => Navigator.of(context).pop(false),
+          child: const Text('취소'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(minimumSize: const Size(88, 44)),
+          onPressed: _checking ? null : _save,
+          child: Text(_checkFailed ? '그래도 저장' : '저장'),
+        ),
+      ],
+    );
+  }
 }
 
 class _EmployeeTile extends StatelessWidget {

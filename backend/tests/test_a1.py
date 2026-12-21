@@ -8,14 +8,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.adapters import get_storage
-from app.adapters.local.queue import dispatch, sqs_event
+from app.adapters.local.queue import dispatch_upload
 from app.api.deps import issue_token
 from app.config import get_settings
 from app.contracts import Attempt, OdometerResult, ReceiptResult
 from app.db import transaction
 from app.main import app
 from app.store import jobs
-from app.worker import handler
+from app.worker import recover_pending, run, uploaded
 
 START = "2026-12-19T00:01:00+09:00"
 END = "2026-12-19T00:02:00+09:00"
@@ -43,14 +43,10 @@ def result(km):
 
 @pytest.fixture
 def env(monkeypatch, tmp_path):
-    if (
-        not get_settings().database_url.endswith("/bizdrive_a1")
-        or get_settings().db_auth != "url"
-        or get_settings().adapters != "local"
-    ):
-        pytest.skip("bizdrive_a1 로컬 시험 전용")
+    if not get_settings().database_url.endswith(("/bizdrive_a1", "/bizdrive_h2")):
+        pytest.skip("bizdrive_a1 또는 bizdrive_h2 로컬 시험 전용")
     with transaction() as c:
-        assert c.info.dbname == "bizdrive_a1"
+        assert c.info.dbname in ("bizdrive_a1", "bizdrive_h2")
         c.execute("TRUNCATE employee,vehicle,daily_usage,audit_log,corporate_card CASCADE")
         c.execute("UPDATE app_setting SET value='300' WHERE key='daily_vlm_call_limit'")
         a, b = [
@@ -84,8 +80,8 @@ def env(monkeypatch, tmp_path):
         ),
     )
     events = []
-    monkeypatch.setattr("app.api.local_storage.dispatch", events.append)
-    monkeypatch.setattr("app.adapters.local.queue.dispatch", events.append)
+    monkeypatch.setattr("app.api.local_storage.dispatch_upload", lambda key, size: events.append((uploaded, key, size)))
+    monkeypatch.setattr("app.adapters.local.queue.dispatch", lambda jid: events.append((run, jid)))
     client = TestClient(app)
 
     def call(method, path, code=200, role="EMPLOYEE", **kw):
@@ -102,9 +98,9 @@ def env(monkeypatch, tmp_path):
     def put(resp, data=b"start", run=True):
         u = resp["upload"]
         assert client.put(u["url"], headers=u["headers"], content=data).status_code == 200
-        event = sqs_event(events.pop())
+        event = events.pop()
         if run:
-            handler(event)
+            execute(event)
         return event
 
     tid = str(uuid4())
@@ -123,15 +119,17 @@ def env(monkeypatch, tmp_path):
     )
 
 
+def execute(event):
+    fn, *args = event
+    fn(*args)
+
+
 def test_flow(env):
     f, u, path = env.call, env.put, env.path
     s = f("POST", "/trips", 201, **env.body)
     assert s["trip"]["pending_upload_phases"] == ["DEPARTURE"]
     event = u(s)
-    handler(event)
-    event["Records"][0]["eventSourceARN"] = "arn:aws:sqs:local:0:analyze-dlq"
-    handler(event)
-    handler(sqs_event({"Event": "s3:TestEvent"}))
+    execute(event)
     t = f("GET", path)
     assert t["departure_odo_km"] == 30357 and "origin" in t["missing_fields"] and t["version"] == 1
     assert f("POST", "/trips", **env.body)["upload"] is None
@@ -241,7 +239,7 @@ def test_suggestion(env):
     env.reads[b"start"] = 25000
     f("POST", url + "/analyze", 202, "ADMIN")
     f("POST", url + "/analyze", 409, "ADMIN")
-    handler(sqs_event(env.events.pop()))
+    execute(env.events.pop())
     t = f("GET", path)
     assert t["photos"][0]["ai_value_km"] is None and t["photos"][0]["suggested_km"] == 25000
     assert t["departure_odo_km"] is None and t["version"] == 1
@@ -260,8 +258,9 @@ def test_refuel(env, monkeypatch):
     u(s, b"receipt")
     retry = f("POST", path + "/refuels", **payload)
     r = retry["refuel"]
-    assert not retry["upload"] and r["trip_version"] == 3 and r["amount"] is None
-    assert r["suggested_card_type"] == "CORPORATE" and r["ai_amount"] == 20000
+    assert not retry["upload"] and r["trip_version"] == 3
+    assert r["suggested_card_type"] == "CORPORATE" and r["ai_amount"] == 20000 and r["ai_card_last4"] == "1234"
+    assert r["amount"] == 20000 and r["card_type"] is None  # AI 값은 비어 있는 최종값만 채운다
     url = "/refuels/" + p["id"]
     assert f("PATCH", url, version=3, amount=20000, liters=12.5)["trip_version"] == 4
     f("POST", path + "/review", 200, "ADMIN", version=4, action="CONFIRM")
@@ -319,17 +318,14 @@ def test_concurrent_and_recovery(env):
         assert sorted(r.status_code for r in responses) == [200] * 7 + [201]
         event = env.put(responses[0].json(), run=False)
         with transaction() as c:
-            key = event["Records"][0]["body"]
-            import json
-
-            jid = jobs.uploaded(c, json.loads(key)["Records"][0]["s3"]["object"]["key"])
+            _, key, size = event
+            jid = jobs.uploaded(c, key, size)
         claims = list(filter(None, pool.map(jobs.claim, [jid] * 8)))
         assert len(claims) == 1
-        assert not jobs.claim(jid, True)
         with transaction() as c:
             c.execute("UPDATE analysis_job SET lease_until=now()-interval '1 second'")
         f("GET", "/trips")
-        handler(sqs_event(env.events.pop()))
+        execute(env.events.pop())
         assert not jobs.complete_job(jid, claims[0]["run_token"], result(42))
         assert f("GET", env.path)["departure_odo_km"] == 30357
 
@@ -345,7 +341,7 @@ def test_head_and_pending(env):
     t = f("POST", path + "/review", 200, "ADMIN", version=3, action="CONFIRM")
     assert t["pending_upload_phases"] == [] and not t["issues"]
     for event in env.events:
-        handler(sqs_event(event))
+        execute(event)
     t = f("GET", path)
     assert t["distance_km"] == 1 and t["review_status"] == "CONFIRMED" and t["version"] == 4
     assert codes(t) == {"AI_CORRECTED"}
@@ -358,13 +354,13 @@ def test_head_and_pending(env):
 def test_related_warnings(env):
     f, path = env.call, env.path
     f("POST", "/trips", 201, **env.body)
+    f("POST", path + "/arrival", version=1, photo=photo(b"end"), ended_at=END)
     second = f("POST", "/trips", 201, id=str(uuid4()), vehicle_id=env.v, started_at=END, photo=photo())[
         "trip"
     ]
     url = "/trips/" + second["id"]
-    assert codes(second) == {"OPEN_TRIP_EXISTS", "PHOTO_DUPLICATE"}
+    assert codes(second) == {"PHOTO_DUPLICATE"}
     f("PATCH", url, version=1, departure_odo_km=100)
-    f("POST", path + "/arrival", version=1, photo=photo(b"end"), ended_at=END)
     f("PATCH", path, version=2, departure_odo_km=99, arrival_odo_km=101)
     assert codes(f("GET", url)) == {"ODO_GAP", "PHOTO_DUPLICATE"}
     f("PATCH", path, version=3, arrival_odo_km=100)
@@ -378,16 +374,15 @@ def test_related_warnings(env):
     assert not codes(f("GET", path))
 
 
-def test_expired_dlq(env):
+def test_restart_recovers_running_job(env):
     f = env.call
     env.put(f("POST", "/trips", 201, **env.body), run=False)
     j = claim_photo(env.body["photo"]["id"])
-    with transaction() as c:
-        c.execute("UPDATE analysis_job SET lease_until=now()-interval '1 second'")
-    handler(sqs_event({"job_id": str(j["id"])}, "bizdrive-dlq"))
+    recover_pending()
+    execute(env.events.pop())
     assert not jobs.complete_job(j["id"], j["run_token"], result(20000))
     t = f("GET", env.path)
-    assert t["photos"][0]["check_reason"] == "SYSTEM_ERROR" and "READING_FAILED" in codes(t)
+    assert t["departure_odo_km"] == 30357
 
 
 def test_concurrent_edit(env):
@@ -413,7 +408,7 @@ def test_concurrent_edit(env):
 def test_local_thread(env, monkeypatch):
     import time
 
-    monkeypatch.setattr("app.api.local_storage.dispatch", dispatch)
+    monkeypatch.setattr("app.api.local_storage.dispatch_upload", dispatch_upload)
     s = env.call("POST", "/trips", 201, **env.body)
     u = s["upload"]
     assert TestClient(app).put(u["url"], headers=u["headers"], content=b"start").status_code == 200
@@ -432,5 +427,24 @@ def test_lost_event(env):
     with transaction() as c:
         c.execute("UPDATE odometer_photo SET created_at=now()-interval '2 minutes'")
     assert not f("GET", env.path)["pending_upload_phases"]
-    handler(sqs_event(env.events.pop()))
+    execute(env.events.pop())
     assert f("GET", env.path)["departure_odo_km"] == 30357
+
+
+@pytest.mark.parametrize(("peer", "scheme"), [("127.0.0.1", "https"), ("192.0.2.1", "http")])
+def test_proxy_upload_and_photo_urls(env, peer, scheme):
+    from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+
+    client = TestClient(
+        ProxyHeadersMiddleware(app, trusted_hosts="127.0.0.1"),
+        base_url="http://example.test",
+        client=(peer, 12345),
+        headers={"X-Forwarded-Proto": "https", "Authorization": f"Bearer {issue_token(env.a, 'EMPLOYEE')[0]}"},
+    )
+    made = client.post("/v1/trips", json=env.body)
+    assert made.status_code == 201
+    upload = made.json()["upload"]
+    assert upload["url"].startswith(f"{scheme}://example.test/_local/storage/")
+    env.put(made.json())
+    photo_url = client.get("/v1" + env.path).json()["photos"][0]["url"]
+    assert photo_url.startswith(f"{scheme}://example.test/_local/storage/")
