@@ -2,8 +2,7 @@
 
 계기판 사진만 찍으면 법인·개인차량의 운행 기록이 남고, 관리자가 확인해 회사 엑셀 양식으로 내려받는 서비스입니다. 법인차량 예약, 정비, 운영 현황도 함께 관리합니다.
 
-- 웹: https://15-165-90-182.sslip.io
-- Android 앱: https://github.com/jaewonE/BizDrive/releases/latest
+> **운영을 종료했습니다 (2026-12-24).** AWS 서버를 삭제해 웹 주소는 더 이상 열리지 않습니다. [GitHub Releases](https://github.com/jaewonE/BizDrive/releases/latest)의 Android 앱도 이 서버에 연결하므로 동작하지 않습니다. 다시 운영하려면 아래 배포 절차로 서버를 만들고 새 주소로 앱을 빌드해야 합니다.
 
 ## 동작 방식
 
@@ -70,4 +69,4 @@ Mac에 uv, Node.js, PostgreSQL 17을 설치하고 `./serve.sh`를 실행합니�
 - 앱 시험: `cd mobile && flutter test`
 - 웹 린트와 빌드: `cd web && npm ci && npm run lint && npm run build`
 
-역할과 이름만 선택하는 시연용 서비스입니다. 주소를 아는 사람은 기록과 사진을 볼 수 있습니다.
+역할과 이름만 선택하는 시연용 서비스입니다. 다시 배포하면 주소를 아는 사람은 기록과 사진을 볼 수 있습니다.
